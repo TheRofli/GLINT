@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Поиск с GPT</title>
+  <link rel="stylesheet" href="panel.css">
+  <script defer src="ui.js"></script>
+  <script defer src="panel.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">ChatGPT</div>
+    <span id="mode" title="Переписка хранится в памяти до закрытия панели">Без истории</span>
+    <div class="actions">
+      <button id="account" hidden title="Аккаунт и лимиты" aria-label="Аккаунт и лимиты" aria-expanded="false">•••</button>
+      <button id="close" title="Закрыть и очистить чат (Esc)" aria-label="Закрыть и очистить чат"></button>
+    </div>
+    <div id="settings" hidden>
+      <strong>Тариф ChatGPT</strong><small id="email"></small>
+      <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Посмотреть лимиты ↗</a>
+      <button id="logout">Выйти из аккаунта</button>
+    </div>
+  </header>
+  <section id="options" aria-label="Параметры ответа" hidden>
+    <label>Модель<select id="model" aria-label="Модель"></select></label>
+    <label>Рассуждение<select id="effort" aria-label="Уровень рассуждения"></select></label>
+  </section>
+  <main>
+    <section id="thread" aria-label="Сообщения"></section>
+    <div id="status" role="status">Подключаюсь…</div>
+    <section id="problem" hidden>
+      <strong></strong><p></p><div></div>
+    </section>
+  </main>
+  <footer>
+    <div id="composer">
+      <textarea rows="1" maxlength="32000" placeholder="Задать вопрос…" aria-label="Задать уточняющий вопрос" disabled></textarea>
+      <button id="send" disabled aria-label="Отправить"></button>
+    </div>
+    <div id="usage" hidden>Используется твой <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">тариф ChatGPT ↗</a></div>
+  </footer>
+</body>
+</html>

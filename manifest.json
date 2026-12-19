@@ -1,0 +1,72 @@
+{
+  "manifest_version": 3,
+  "name": "Поиск с GPT",
+  "version": "2.0.0",
+  "description": "Выбери модель и уровень рассуждения в боковой панели Google и Яндекса. Вход через ChatGPT.",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.google.com/search*",
+        "https://google.com/search*",
+        "https://www.google.ru/search*",
+        "https://google.ru/search*",
+        "https://www.google.kz/search*",
+        "https://www.google.by/search*",
+        "https://www.google.de/search*",
+        "https://www.google.co.uk/search*",
+        "https://ya.ru/search*",
+        "https://www.ya.ru/search*",
+        "https://yandex.ru/search*",
+        "https://www.yandex.ru/search*",
+        "https://yandex.com/search*",
+        "https://www.yandex.com/search*",
+        "https://yandex.by/search*",
+        "https://yandex.kz/search*",
+        "https://yandex.uz/search*",
+        "https://yandex.com.tr/search*"
+      ],
+      "js": [
+        "ui.js",
+        "search.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "panel.html"
+      ],
+      "matches": [
+        "https://*.google.com/*",
+        "https://*.google.ru/*",
+        "https://www.google.kz/*",
+        "https://www.google.by/*",
+        "https://www.google.de/*",
+        "https://www.google.co.uk/*",
+        "https://*.ya.ru/*",
+        "https://*.yandex.ru/*",
+        "https://*.yandex.com/*",
+        "https://yandex.by/*",
+        "https://yandex.kz/*",
+        "https://yandex.uz/*",
+        "https://yandex.com.tr/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage"
+  ]
+}

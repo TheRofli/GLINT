@@ -1,0 +1,4 @@
+cryptography==46.0.5
+PyJWT==2.11.0
+pywin32==311
+requests==2.33.1
