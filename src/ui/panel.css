@@ -448,7 +448,7 @@ main, .subview {
 }
 
 .m3-wave-svg {
-  width: 240px;
+  width: 280px;
   height: 13px;
   flex: none;
   will-change: transform;
@@ -556,7 +556,6 @@ main, .subview {
   display: flex;
   align-items: center;
 }
-.composerWave .m3-wavy { width: 100%; max-width: 220px; }
 
 .segmentedRow { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--md-surface-high); }
 .segBtn {
@@ -1036,9 +1035,9 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
 }
 .eq-bar { transform-box: fill-box; transform-origin: center; animation: eqBounce 0.9s ease-in-out infinite; }
 .eq-b1 { animation-delay: 0s; }
-.eq-b2 { animation-delay: 0.16s; }
+.eq-b2 { animation-delay: 0.15s; }
 .eq-b3 { animation-delay: 0.30s; }
-.eq-b4 { animation-delay: 0.10s; }
+.eq-b4 { animation-delay: 0.45s; }
 @keyframes eqBounce {
   0%, 100% { transform: scaleY(0.45); opacity: 0.72; }
   50% { transform: scaleY(1.08); opacity: 1; }
@@ -1077,6 +1076,11 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
   background: var(--md-surface-highest);
   color: var(--md-outline);
   opacity: 1;
+}
+.sendBlob.voiceSendReady {
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px rgba(127, 207, 255, 0.42), 0 0 18px rgba(127, 207, 255, 0.32);
+  animation: recGlow 1.6s ease-in-out infinite;
 }
 
 /* Inline settings feedback & M3 Expressive progress bar */

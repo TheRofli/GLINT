@@ -3253,6 +3253,7 @@ def handle_agent_step(msg):
         'Если нужный заголовок или кнопка уже есть в списке, НЕ используй scroll — сразу вызывай highlight(id) или click(id), браузер сам плавно прокрутит прямо к элементу!\n'
         '- Если пользователь просит найти товар/письмо/раздел/информацию, а на экране этого ещё нет, найди поле поиска (<input>, searchbox, «Найти товары», «Поиск в почте») и сразу вызови type с "submit": true. НИКОГДА не отвечай «на странице этого нет», пока не попробовал поиск!\n'
         '- Если на текущей странице нет подходящего поля поиска, а нужно найти что-то в интернете — открой поиск Яндекса или Google через open_tabs (например, https://ya.ru/search/?text=...).\n'
+        '- Если ты открываешь поисковик или магазин через open_tabs/navigate, чтобы НАЙТИ товар, сравнить цены или найти самый дешёвый вариант — ОБЯЗАТЕЛЬНО ставь "done": false (НЕ завершай ответом «Ищу...»!). На следующем шаге ты получишь уже загруженную страницу поиска, выберешь лучшие предложения/цены и только тогда вернёшь итоговый ответ с "done": true.\n'
         '- Если пользователь просит найти конкретное письмо, сообщение, товар или документ, и нужная строка (<row>) или ссылка (<a>) уже появилась в результатах поиска — ОБЯЗАТЕЛЬНО нажми на неё (click), чтобы открыть, а не просто пересказывай сниппет из списка!\n'
         '- ЗАПРЕЩЕНО возвращать "done" на странице списка писем (Gmail/Почта) или результатов поиска, если пользователь просил найти конкретное письмо, сообщение или товар и ты ещё НЕ открыл его кликом! Обязательно верни {"action":"click","id":N,"done":true,"answer":"..."} по нужной строке <row> или ссылке <a>.\n'
         '- Если пользователь просит найти «самый дешёвый» товар в каталоге/маркетплейсе: проверь кнопку сортировки («Популярные», «Подешевле», «Сначала дешевле») и при наличии нажми её для сортировки по цене, сравни ВСЕ видимые цены в списке элементов и тексте страницы, выбери действительно самый дешёвый подходящий вариант и открой его (click).\n'
@@ -3269,7 +3270,7 @@ def handle_agent_step(msg):
         '- {"action":"type","id":N,"text":"текст","submit":false,"label":"что вводим","risky":true}\n'
         '- {"action":"select","id":N,"value":"вариант","label":"что выбираем","risky":true}\n'
         '- {"action":"scroll","direction":"down|up|top|bottom","label":"Прокручиваю страницу"}\n'
-        '- {"action":"open_tabs","urls":["https://..."],"label":"Открываю найденные вкладки","done":true,"answer":"краткий итог на русском"}\n'
+        '- {"action":"open_tabs","urls":["https://..."],"label":"Открываю вкладки","done":false,"answer":"краткий итог (ставь done:true ТОЛЬКО если пользователь просто просил открыть ссылки, без поиска/сравнения)"}\n'
         '- {"action":"navigate","url":"https://...","label":"Перехожу по ссылке"}\n'
         '- {"action":"back","label":"Возвращаюсь назад"}\n'
         '- {"action":"done","done":true,"answer":"полный ответ на русском в Markdown"}'
@@ -3377,6 +3378,27 @@ def handle_agent_step(msg):
             json_stop=True,
         )
         plan = validate_agent_plan(_extract_json_obj(raw_retry), fallback_text=raw_retry)
+
+    SEARCH_URL_RE = re.compile(
+        r'(?:ya\.ru/search|yandex\.[a-z]+/search|google\.[a-z]+/search|market\.yandex\.ru/search|dns-shop\.ru/search|ozon\.ru/search|wildberries\.ru/catalog/0/search|[?&](?:text|q|query)=)',
+        re.I,
+    )
+    IN_PROGRESS_ANSWER_RE = re.compile(
+        r'(?:^|\s)(?:ищу|поищу|сравн[юи]|провер[юя]|открываю поиск|сейчас найд|чтобы сравнить|перехожу к поиску)',
+        re.I,
+    )
+    FIND_GOAL_RE = re.compile(
+        r'найд|поищ|самый деш|самую деш|дешевл|сравни|выгодн|цен[ауы]|купи|cheapest|find|search|compare',
+        re.I,
+    )
+    if plan.get('action') in ('open_tabs', 'navigate') and plan.get('done'):
+        target_urls = plan.get('urls') if isinstance(plan.get('urls'), list) else ([plan['url']] if plan.get('url') else [])
+        if FIND_GOAL_RE.search(goal) and (
+            any(SEARCH_URL_RE.search(str(u)) for u in target_urls)
+            or IN_PROGRESS_ANSWER_RE.search(str(plan.get('answer') or ''))
+        ):
+            plan['done'] = False
+            plan['answer'] = ''
 
     emit('agent_action', plan=plan)
 

@@ -132,6 +132,7 @@ let mediaStream = null;
 let audioChunks = [];
 let recording = false;
 let voicePreparing = false;
+let voiceAutoSubmit = false;
 let pcmCtx = null;
 let pcmSource = null;
 let pcmNode = null;
@@ -1219,7 +1220,10 @@ function syncControls() {
   const st = getCurrentProviderState();
   const generating = busy === 'ask' || busy === 'agent';
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
-  sendBtn.disabled = !generating && !(canSend && (inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0));
+  const voiceReadyToSend = !!(recording && canSend);
+  sendBtn.disabled = !generating && !voiceReadyToSend && !(canSend && (inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0));
+  sendBtn.classList.toggle('voiceSendReady', voiceReadyToSend);
+  sendBtn.title = generating ? 'Остановить' : (voiceReadyToSend ? 'Остановить запись и отправить' : 'Отправить');
   setSendIcon(generating ? 'stop' : 'send');
   voiceBtn.classList.toggle('transcribing', busy === 'transcribe');
   $('#refreshModelsBtn').disabled = !!busy || !st.connected;
@@ -2117,6 +2121,11 @@ async function runAgentLoop() {
 
 function submit() {
   if (busy === 'ask' || busy === 'agent') return stop();
+  if (recording) {
+    voiceAutoSubmit = true;
+    stopVoice();
+    return;
+  }
   if (!anyConnected()) { openModelPopover('providers'); return; }
   const st = getCurrentProviderState();
   const hasContent = !!inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0;
@@ -2207,6 +2216,7 @@ function fail(code) {
     else setGroqFeedback(text, 'error');
   }
   busy = '';
+  voiceAutoSubmit = false;
   inputEl.hidden = false;
   composerWave.hidden = true;
   stopWinDictateVisual();
@@ -2398,13 +2408,19 @@ function run(op, data = {}) {
         return;
       }
       if (msg.type === 'transcript') {
+        const autoSendAfterVoice = voiceAutoSubmit;
+        voiceAutoSubmit = false;
         if (msg.text) {
           const prefix = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
           inputEl.value = prefix + msg.text;
           resizeInput();
-          inputEl.focus();
         }
         syncControls();
+        if (autoSendAfterVoice && inputEl.value.trim()) {
+          submit();
+        } else if (msg.text) {
+          inputEl.focus();
+        }
         return;
       }
       if (msg.type === 'signedOut') {
@@ -2581,8 +2597,14 @@ function finalizeVoiceStop() {
     if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
     if (chunks.length) {
       resampleAndPadWav16k(chunks, sr)
-        .then(b64 => { if (b64) run('transcribe', { provider: 'gigaam', audio_b64: b64, mime: 'audio/wav' }); })
+        .then(b64 => {
+          if (b64) run('transcribe', { provider: 'gigaam', audio_b64: b64, mime: 'audio/wav' });
+          else { voiceAutoSubmit = false; syncControls(); }
+        })
         .catch(() => fail('voice_unavailable'));
+    } else {
+      voiceAutoSubmit = false;
+      syncControls();
     }
     return;
   }
@@ -2592,7 +2614,9 @@ function finalizeVoiceStop() {
   if (mediaStream && !recorderActive) {
     mediaStream.getTracks().forEach(t => t.stop());
     mediaStream = null;
+    voiceAutoSubmit = false;
   }
+  syncControls();
 }
 
 function stopVoice(forceStopTracks = false) {
@@ -2600,6 +2624,7 @@ function stopVoice(forceStopTracks = false) {
   voicePreparing = false;
   if (forceStopTracks) {
     recording = false;
+    voiceAutoSubmit = false;
     stopWinDictateVisual();
     inputEl.hidden = false;
     composerWave.hidden = true;
@@ -2616,10 +2641,13 @@ function stopVoice(forceStopTracks = false) {
       mediaStream.getTracks().forEach(t => t.stop());
       mediaStream = null;
     }
+    syncControls();
     return;
   }
   if (!recording && !pcmNode && !(mediaRecorder && mediaRecorder.state !== 'inactive')) {
+    voiceAutoSubmit = false;
     stopWinDictateVisual();
+    syncControls();
     return;
   }
   voiceBtn.classList.remove('recording');
@@ -2649,6 +2677,7 @@ async function startVoiceViaProvider(provider) {
     return startWindowsDictation();
   }
   voicePreparing = true;
+  voiceAutoSubmit = false;
   voiceBtn.classList.add('preparing');
   let stream = null;
   try {
@@ -2699,6 +2728,7 @@ async function startVoiceViaProvider(provider) {
       voiceBtn.classList.add('recording');
       voiceBtn.setAttribute('aria-pressed', 'true');
       voiceBtn.replaceChildren(searchIcon('waveform', 17));
+      syncControls();
       return;
     } catch {
       teardownPcmCapture();
@@ -2736,13 +2766,17 @@ async function startVoiceViaProvider(provider) {
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
   voiceBtn.replaceChildren(searchIcon('waveform', 17));
+  syncControls();
   mediaRecorder.start();
 }
 
 function toggleVoice() {
   if (stopTailTimer) return;
   if (voicePreparing) return stopVoice(true);
-  if (recording) return stopVoice();
+  if (recording) {
+    voiceAutoSubmit = false;
+    return stopVoice();
+  }
   if (busy) return;
   const vp = resolveVoiceProvider();
   if (vp === 'windows') startWindowsDictation();
@@ -3260,7 +3294,7 @@ document.addEventListener('keydown', e => {
     else if (currentView !== 'chat') setView('chat');
     else if (busy === 'ask' || busy === 'agent') stop();
     else hidePanel();
-  } else if (e.key === 'Enter' && !e.shiftKey && e.target === inputEl) { e.preventDefault(); submit(); }
+  } else if (e.key === 'Enter' && !e.shiftKey && (e.target === inputEl || recording)) { e.preventDefault(); submit(); }
   else if (e.key === 'ArrowUp' && e.target === inputEl && !inputEl.value && lastUserPrompt) { inputEl.value = lastUserPrompt; resizeInput(); syncControls(); }
 });
 

@@ -668,6 +668,29 @@ class Agent50Tests(unittest.TestCase):
         self.assertEqual(emitted[0][1]['plan']['action'], 'type')
         self.assertEqual(emitted[0][1]['plan']['text'], 'Череповец')
 
+    def test_54_open_tabs_search_forces_done_false(self):
+        emitted = []
+        search_reply = '{"action":"open_tabs","urls":["https://ya.ru/search/?text=Samsung+980+PRO+2+ТБ+цена"],"done":true,"answer":"Ищу именно 980 PRO 2 ТБ в других магазинах, чтобы сравнить цены."}'
+        with mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
+             mock.patch.object(bridge, 'load_vault', return_value=make_vault()), \
+             mock.patch.object(bridge, 'call_provider_text', return_value=search_reply), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_agent_step(self._base_msg(goal='А можешь поискать самую дешёвую модель?', step_idx=0))
+        self.assertEqual(emitted[0][1]['plan']['action'], 'open_tabs')
+        self.assertFalse(emitted[0][1]['plan']['done'])
+        self.assertEqual(emitted[0][1]['plan']['answer'], '')
+
+        emitted.clear()
+        pure_open_reply = '{"action":"open_tabs","urls":["https://market.yandex.ru/"],"done":true,"answer":"Открыла Яндекс Маркет."}'
+        with mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
+             mock.patch.object(bridge, 'load_vault', return_value=make_vault()), \
+             mock.patch.object(bridge, 'call_provider_text', return_value=pure_open_reply), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_agent_step(self._base_msg(goal='Открой Яндекс Маркет в новой вкладке', step_idx=0))
+        self.assertEqual(emitted[0][1]['plan']['action'], 'open_tabs')
+        self.assertTrue(emitted[0][1]['plan']['done'])
+        self.assertEqual(emitted[0][1]['plan']['answer'], 'Открыла Яндекс Маркет.')
+
 
 if __name__ == '__main__':
     unittest.main()
