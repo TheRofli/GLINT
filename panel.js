@@ -72,6 +72,7 @@ let displayMode = 'sidepanel';
 let voiceState = { groq_connected: false, groq_hint: '' };
 let wire = null;
 let busy = '';
+let lastOp = '';
 let statusSynced = false;
 let initialized = false;
 let currentView = 'chat';
@@ -116,7 +117,6 @@ let mediaRecorder = null;
 let mediaStream = null;
 let audioChunks = [];
 let recording = false;
-let winDictating = false;
 let winDictateTimer = 0;
 let attachedImages = []; // max 4: { id, mime, data, dataUrl }
 let attachedFiles = [];  // max 3: { id, name, mime, data, text, sizeLabel }
@@ -590,10 +590,10 @@ function renderVoiceOptions() {
   wrap.replaceChildren();
   const defs = [
     ['auto', 'Авто', 'Groq → Gemini → Диктовка Windows (Win+H)', true, 'Авто'],
-    ['windows', 'Диктовка Windows (Win+H)', 'Встроенный голосовой ввод ОС без ключей и установок', true, 'Встроен'],
+    ['windows', 'Диктовка Windows (Win+H)', 'Системное окно Windows (язык = текущая раскладка ПК; закрывается на × в окне). Для автоязыка без окон выбери Groq Whisper.', true, 'Встроен'],
     ['browser', 'Браузер (Web Speech)', 'Встроенное распознавание речи браузера', true, 'Тест'],
     ['gemini', 'Gemini 2.5 Flash', 'Аудио через подключённый API-ключ Gemini', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Нет ключа'],
-    ['groq', 'Groq Whisper', 'Бесплатный быстрый whisper-large-v3-turbo', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
+    ['groq', 'Groq Whisper', 'Быстрый бесплатный whisper-large-v3-turbo (автоязык RU/EN, без окон Windows)', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
   ];
   for (const [id, title, sub, enabled, badge] of defs) {
     const btn = el('button', 'voiceOptionCard m3-layer' + (voiceProvider === id ? ' active' : ''));
@@ -1268,21 +1268,27 @@ const REASONS = {
 };
 
 function fail(code) {
-  const text = REASONS[code] || REASONS.internal;
+  const isVoiceAuth = code === 'auth_key' && (lastOp === 'transcribe' || lastOp === 'voice_config');
+  const text = isVoiceAuth
+    ? 'Ключ Groq Whisper недействителен или не сохранён. Введи ключ gsk_… в Настройках → Голос.'
+    : (REASONS[code] || REASONS.internal);
   busy = '';
-  if (winDictating) stopWinDictateVisual();
+  inputEl.hidden = false;
+  composerWave.hidden = true;
+  stopWinDictateVisual();
   finishDraft(false);
   const actions = [];
   const st = getCurrentProviderState();
-  if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings', 'providers'), 'sliders', true]);
+  if (isVoiceAuth) actions.push(['Голос', () => setView('settings', 'voice'), 'mic', true]);
+  else if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings', 'providers'), 'sliders', true]);
   if (code === 'voice_unavailable') {
     actions.push(['Голос', () => setView('settings', 'voice'), 'mic', true]);
-  } else if (st.connected && pending) {
+  } else if (!isVoiceAuth && st.connected && pending) {
     actions.push(['Повторить', ask, 'retry', !actions.length]);
     actions.push(['Изменить', () => { inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus(); }, 'edit', false]);
-  } else if (code === 'login') {
+  } else if (!isVoiceAuth && code === 'login') {
     actions.push(['Войти в ChatGPT', () => run('login', { provider: 'openai' }), 'openai', true]);
-  } else {
+  } else if (!isVoiceAuth) {
     actions.push(['Обновить', () => run('status', { provider: activeProvider }), 'refresh', !actions.length]);
   }
   notice(code === 'stopped' ? 'Остановлено' : 'Не удалось продолжить', text, actions);
@@ -1352,6 +1358,7 @@ async function onProvidersReady(msg, op) {
 function run(op, data = {}) {
   if (busy || !initialized) return;
   busy = op;
+  lastOp = op;
   problemEl.hidden = true;
   syncControls();
   if (op !== 'status') {
@@ -1420,6 +1427,13 @@ function run(op, data = {}) {
       }
       if (msg.type === 'voice_ready') {
         applyProvidersPayload({ voice: msg.voice });
+        if (msg.voice?.groq_connected && voiceProvider !== 'groq') {
+          voiceProvider = 'groq';
+          chrome.storage.local.set({ voiceProvider }).catch(() => {});
+        } else if (!msg.voice?.groq_connected && voiceProvider === 'groq') {
+          voiceProvider = 'auto';
+          chrome.storage.local.set({ voiceProvider }).catch(() => {});
+        }
         $('#input-groq-key').value = '';
         updateGroqUi();
         if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
@@ -1486,46 +1500,40 @@ function resolveVoiceProvider() {
 }
 
 function stopWinDictateVisual() {
-  winDictating = false;
   if (winDictateTimer) { clearTimeout(winDictateTimer); winDictateTimer = 0; }
   voiceBtn.classList.remove('recording');
   voiceBtn.setAttribute('aria-pressed', 'false');
   voiceBtn.replaceChildren(searchIcon('mic', 17));
 }
 
-function resetWinDictateTimer() {
-  if (!winDictating) return;
-  if (winDictateTimer) clearTimeout(winDictateTimer);
-  winDictateTimer = setTimeout(stopWinDictateVisual, 7000);
-}
-
-function stopVoice() {
+function stopVoice(forceStopTracks = false) {
   recording = false;
   stopWinDictateVisual();
   inputEl.hidden = false;
   composerWave.hidden = true;
   try { recognition?.stop(); } catch {}
-  try { if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch {}
-  if (mediaStream) {
+  const recorderActive = !!(mediaRecorder && mediaRecorder.state !== 'inactive');
+  try { if (recorderActive) mediaRecorder.stop(); } catch {}
+  if (mediaStream && (forceStopTracks || !recorderActive)) {
     mediaStream.getTracks().forEach(t => t.stop());
     mediaStream = null;
   }
 }
 
 function startWindowsDictation() {
+  if (busy) return;
   if (currentView !== 'chat') setView('chat');
   inputEl.focus({ preventScroll: true });
-  if (winDictating) {
-    stopWinDictateVisual();
-    run('win_dictate');
-    return;
-  }
-  winDictating = true;
+  try {
+    const end = inputEl.value.length;
+    inputEl.setSelectionRange(end, end);
+  } catch {}
+  if (winDictateTimer) clearTimeout(winDictateTimer);
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
   voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  resetWinDictateTimer();
-  run('win_dictate');
+  winDictateTimer = setTimeout(stopWinDictateVisual, 900);
+  setTimeout(() => run('win_dictate'), 30);
 }
 
 async function startVoiceViaProvider(provider) {
@@ -1562,7 +1570,7 @@ async function startVoiceViaProvider(provider) {
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
   voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  mediaRecorder.start();
+  mediaRecorder.start(250);
 }
 
 function startBrowserSpeech() {
@@ -1604,6 +1612,7 @@ function startBrowserSpeech() {
 
 function toggleVoice() {
   if (recording) return stopVoice();
+  if (busy) return;
   const vp = resolveVoiceProvider();
   if (vp === 'windows') startWindowsDictation();
   else if (vp === 'browser') startBrowserSpeech();
@@ -1980,7 +1989,7 @@ $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.targe
 voiceBtn.addEventListener('mousedown', e => e.preventDefault());
 voiceBtn.addEventListener('click', toggleVoice);
 sendBtn.addEventListener('click', submit);
-inputEl.addEventListener('input', () => { resizeInput(); syncControls(); if (winDictating) resetWinDictateTimer(); });
+inputEl.addEventListener('input', () => { resizeInput(); syncControls(); });
 chatView.addEventListener('scroll', () => { scrollDownBtn.hidden = currentView !== 'chat' || isNearBottom(180); });
 scrollDownBtn.addEventListener('click', scrollBottom);
 
@@ -2029,7 +2038,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-window.addEventListener('pagehide', () => { unloading = true; stopVoice(); disconnect(); });
+window.addEventListener('pagehide', () => { unloading = true; stopVoice(true); disconnect(); });
 applyTheme();
 applyWidthMenu();
 connectToHost().catch(() => setStatus(true, 'Обнови страницу и открой панель заново.'));

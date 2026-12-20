@@ -105,7 +105,7 @@ def locked():
 
 
 def empty_vault():
-    return {'version': 2, 'providers': {p: {} for p in PROVIDERS}}
+    return {'version': 2, 'providers': {p: {} for p in PROVIDERS}, 'voice': {}}
 
 
 def normalize_vault(raw):
@@ -117,12 +117,13 @@ def normalize_vault(raw):
         for p in PROVIDERS:
             entry = raw['providers'].get(p)
             providers[p] = dict(entry) if isinstance(entry, dict) else {}
-        return {'version': 2, 'providers': providers}
+        voice = dict(raw['voice']) if isinstance(raw.get('voice'), dict) else {}
+        return {'version': 2, 'providers': providers, 'voice': voice}
     # Legacy flat OpenAI dict
     legacy_keys = ('host', 'client_id', 'sub', 'email', 'connection', 'access_token',
                    'refresh_token', 'scope', 'expires', 'id_token', 'models')
     openai = {k: raw[k] for k in legacy_keys if k in raw}
-    return {'version': 2, 'providers': {'openai': openai, 'anthropic': {}, 'gemini': {}, 'gigachat': {}}}
+    return {'version': 2, 'providers': {'openai': openai, 'anthropic': {}, 'gemini': {}, 'gigachat': {}}, 'voice': {}}
 
 
 def load_vault():
@@ -161,7 +162,7 @@ def mask_secret(secret):
         return ''
     if len(s) <= 8:
         return '••••' + s[-2:] if len(s) >= 2 else '••••'
-    prefix = s[:7] if s.startswith('sk-ant-') else s[:4] if s.startswith('sk-') else ''
+    prefix = s[:7] if s.startswith('sk-ant-') else s[:4] if s.startswith(('sk-', 'gsk_')) else ''
     return f'{prefix}••••{s[-4:]}'
 
 
@@ -1272,10 +1273,10 @@ def build_win_input_struct():
 
 
 def trigger_windows_dictation():
-    """Open or toggle built-in Windows 10/11 voice typing (Win+H) via atomic SendInput."""
+    """Open built-in Windows 10/11 voice typing (Win+H) via staged SendInput."""
     if sys.platform != 'win32':
         raise Problem('voice_unavailable')
-    time.sleep(0.05)
+    time.sleep(0.09)
 
     INPUT, KEYBDINPUT = build_win_input_struct()
     input_keyboard = 1
@@ -1290,14 +1291,22 @@ def trigger_windows_dictation():
         inp.u.ki = KEYBDINPUT(vk, 0, flags, 0, 0)
         return inp
 
-    seq = (INPUT * 4)(
-        make_key(vk_lwin, keyeventf_extended),
-        make_key(vk_h, 0),
-        make_key(vk_h, keyeventf_keyup),
-        make_key(vk_lwin, keyeventf_extended | keyeventf_keyup),
-    )
-    sent = ctypes.windll.user32.SendInput(4, seq, ctypes.sizeof(INPUT))
-    if sent != 4:
+    win_down = (INPUT * 1)(make_key(vk_lwin, keyeventf_extended))
+    h_tap = (INPUT * 2)(make_key(vk_h, 0), make_key(vk_h, keyeventf_keyup))
+    win_up = (INPUT * 1)(make_key(vk_lwin, keyeventf_extended | keyeventf_keyup))
+
+    sent_win_down = ctypes.windll.user32.SendInput(1, win_down, ctypes.sizeof(INPUT))
+    if sent_win_down != 1:
+        raise Problem('voice_unavailable')
+    try:
+        time.sleep(0.025)
+        sent_h = ctypes.windll.user32.SendInput(2, h_tap, ctypes.sizeof(INPUT))
+        if sent_h != 2:
+            raise Problem('voice_unavailable')
+        time.sleep(0.025)
+    finally:
+        sent_win_up = ctypes.windll.user32.SendInput(1, win_up, ctypes.sizeof(INPUT))
+    if sent_win_up != 1:
         raise Problem('voice_unavailable')
 
 
@@ -1308,18 +1317,30 @@ def handle_win_dictate():
 
 def handle_voice_config(msg):
     action = str(msg.get('action') or '').strip()
-    with locked():
-        vault = load_vault()
-        voice = vault.setdefault('voice', {})
-        if action == 'connect_groq':
-            api_key = str(msg.get('api_key') or '').strip()
-            if not api_key or len(api_key) > 500 or re.search(r'\s', api_key):
+    if action == 'connect_groq':
+        api_key = str(msg.get('api_key') or '').strip()
+        if not api_key or len(api_key) > 500 or re.search(r'\s', api_key):
+            raise Problem('auth_key')
+        # Validate live outside the vault mutex so network latency never blocks other tabs.
+        with NET.get(
+            GROQ_API + '/models',
+            headers={'Authorization': 'Bearer ' + api_key},
+            allow_redirects=False,
+            timeout=(10, 20),
+        ) as r:
+            if r.status_code in (401, 403):
                 raise Problem('auth_key')
+            check(r)
+        with locked():
+            vault = load_vault()
+            voice = vault.setdefault('voice', {})
             voice['groq_api_key'] = api_key
             voice['groq_hint'] = mask_secret(api_key)
             save_vault(vault)
             return emit('voice_ready', voice=voice_summary(vault))
-        if action == 'disconnect_groq':
+    if action == 'disconnect_groq':
+        with locked():
+            vault = load_vault()
             vault['voice'] = {}
             save_vault(vault)
             return emit('voice_ready', voice=voice_summary(vault))
@@ -1531,6 +1552,8 @@ def handle_transcribe(msg):
             allow_redirects=False,
             timeout=(12, 60),
         ) as r:
+            if r.status_code != 200:
+                log_diag('groq_transcribe_failed', f'status={r.status_code}_mime={mime}_bytes={len(raw)}')
             if r.status_code in (401, 403):
                 raise Problem('auth_key')
             check(r)
