@@ -82,6 +82,15 @@
     <div id="tab-general" class="tabPane" role="tabpanel">
       <div class="prefsBox">
         <div class="prefField">
+          <span class="mpLabel">Режим панели</span>
+          <div class="segmentedRow" id="modeSegGroup" role="group" aria-label="Режим панели">
+            <button type="button" class="segBtn m3-layer" data-mode-val="sidepanel">Боковая</button>
+            <button type="button" class="segBtn m3-layer" data-mode-val="overlay">Оверлей</button>
+            <button type="button" class="segBtn m3-layer" data-mode-val="window">Окно</button>
+          </div>
+          <span class="fieldHint">Боковая — сжимает страницу как Алиса AI (без перезагрузок). При переключении нажми иконку GLINT.</span>
+        </div>
+        <div class="prefField">
           <span class="mpLabel">Тема оформления</span>
           <div class="segmentedRow" id="themeSegGroup" role="group" aria-label="Тема оформления">
             <button type="button" class="segBtn m3-layer" data-theme-val="dark">Тёмная</button>
@@ -89,7 +98,7 @@
             <button type="button" class="segBtn m3-layer" data-theme-val="auto">Авто</button>
           </div>
         </div>
-        <div class="prefField">
+        <div class="prefField" id="widthPrefField">
           <span class="mpLabel">Ширина панели</span>
           <div class="segmentedRow" id="widthSegGroup" role="group" aria-label="Ширина панели">
             <button type="button" class="segBtn m3-layer" data-width-val="normal">Обычная</button>
@@ -125,16 +134,28 @@
       <p id="modelsEmptyHint" class="emptyHint" hidden>Сначала подключи провайдера, чтобы управлять списком моделей.</p>
     </div>
 
-    <!-- Tab 3: Voice Input (coming soon, zero extra installs) -->
+    <!-- Tab 3: Voice Input (Windows Win+H, Web Speech, Gemini Audio, Groq Whisper) -->
     <div id="tab-voice" class="tabPane" role="tabpanel" hidden>
-      <div class="comingSoonCard">
+      <div id="voiceOptions" class="voiceOptions" role="radiogroup" aria-label="Источник голосового ввода"></div>
+      <div class="providerCard" id="groqCard">
         <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon" id="voiceSoonIcon"></span><strong>Голосовой ввод</strong></div>
-          <span class="soonPill">Скоро</span>
+          <div class="cardTitle"><strong>Groq Whisper</strong></div>
+          <span class="statePill" id="state-groq">Не подключён</span>
         </div>
-        <p class="cardHint">Встроенный голосовой ввод без дополнительных установок скоро появится. Подписка ChatGPT OAuth сейчас открывает только текст, изображения и файлы (без аудио), а у Claude нет голосового API — поэтому кнопка микрофона временно выключена.</p>
+        <p class="cardHint" id="hint-groq">Бесплатный быстрый Whisper (<code>whisper-large-v3-turbo</code>). Ключ шифруется в Windows DPAPI.</p>
+        <div class="fieldStack" id="form-groq">
+          <input id="input-groq-key" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_..." aria-label="API-ключ Groq">
+          <div class="cardActions">
+            <button id="btn-groq-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+            <a class="ghostLink" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Groq Console ↗</a>
+          </div>
+        </div>
+        <div class="cardActions" id="connected-groq" hidden>
+          <a class="ghostLink" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Ключи ↗</a>
+          <button id="btn-groq-disconnect" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+        </div>
       </div>
-      <div id="voiceOptions" class="voiceOptions" aria-disabled="true"></div>
+      <p class="tabNote">Подписка ChatGPT OAuth сейчас разрешает только текст, изображения и файлы (без аудио). Для мгновенного голоса без ключей используй диктовку Windows (<code>Win+H</code>) — она запускается прямо по клику на микрофон.</p>
     </div>
 
     <!-- Tab 4: Providers -->
@@ -326,7 +347,7 @@
             <span id="modelPillLogo" class="mpPillLogo" hidden></span>
             <span id="modelPillLabel">Модели</span>
           </button>
-          <button id="voiceBtn" class="circleBtn comingSoon" type="button" disabled aria-disabled="true" title="Голосовой ввод — скоро (ChatGPT OAuth не поддерживает аудио)" aria-label="Голосовой ввод — скоро появится"></button>
+          <button id="voiceBtn" class="circleBtn m3-layer" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"></button>
           <button id="send" class="sendBlob m3-layer" type="button" title="Отправить" aria-label="Отправить"></button>
         </div>
       </div>

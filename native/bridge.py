@@ -4,6 +4,7 @@ One request per port; never persists conversations on disk.
 All provider credentials are encrypted in Windows DPAPI inside %LOCALAPPDATA%\\SearchGPTPanel\\account.bin.
 """
 import base64
+import ctypes
 import hashlib
 import hmac
 import json
@@ -50,6 +51,7 @@ ANTHROPIC_API = 'https://api.anthropic.com/v1'
 ANTHROPIC_VERSION = '2023-06-01'
 
 GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta'
+GROQ_API = 'https://api.groq.com/openai/v1'
 
 GIGACHAT_OAUTH = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth'
 GIGACHAT_API = 'https://gigachat.devices.sberbank.ru/api/v1'
@@ -1023,6 +1025,55 @@ def emit_ready(vault, provider, models):
     )
 
 
+def voice_summary(vault):
+    v = vault.get('voice') or {}
+    return {
+        'groq_connected': bool(v.get('groq_api_key')),
+        'groq_hint': str(v.get('groq_hint') or ''),
+    }
+
+
+def trigger_windows_dictation():
+    """Open the built-in Windows 10/11 voice typing overlay (Win+H) via stdlib ctypes."""
+    if sys.platform != 'win32':
+        raise Problem('voice_unavailable')
+    time.sleep(0.06)
+    user32 = ctypes.windll.user32
+    vk_lwin = 0x5B
+    vk_h = 0x48
+    keyeventf_keyup = 0x0002
+    user32.keybd_event(vk_lwin, 0, 0, 0)
+    user32.keybd_event(vk_h, 0, 0, 0)
+    time.sleep(0.03)
+    user32.keybd_event(vk_h, 0, keyeventf_keyup, 0)
+    user32.keybd_event(vk_lwin, 0, keyeventf_keyup, 0)
+
+
+def handle_win_dictate():
+    trigger_windows_dictation()
+    emit('dictate_triggered')
+
+
+def handle_voice_config(msg):
+    action = str(msg.get('action') or '').strip()
+    with locked():
+        vault = load_vault()
+        voice = vault.setdefault('voice', {})
+        if action == 'connect_groq':
+            api_key = str(msg.get('api_key') or '').strip()
+            if not api_key or len(api_key) > 500 or re.search(r'\s', api_key):
+                raise Problem('auth_key')
+            voice['groq_api_key'] = api_key
+            voice['groq_hint'] = mask_secret(api_key)
+            save_vault(vault)
+            return emit('voice_ready', voice=voice_summary(vault))
+        if action == 'disconnect_groq':
+            vault['voice'] = {}
+            save_vault(vault)
+            return emit('voice_ready', voice=voice_summary(vault))
+    raise Problem('request')
+
+
 def handle_status(msg):
     requested = msg.get('provider')
     target = normalize_provider(requested) if requested else None
@@ -1034,14 +1085,15 @@ def handle_status(msg):
                 if is_connected(vault, p):
                     active = p
                     break
+        vs = voice_summary(vault)
         if active:
             try:
                 refresh_catalog(vault, active)
             except Problem as ex:
                 summary = all_summaries(vault)
                 summary[active]['error'] = str(ex)
-                return emit('providers', providers=summary, active=active)
-        emit('providers', providers=all_summaries(vault), active=active or '')
+                return emit('providers', providers=summary, active=active, voice=vs)
+        emit('providers', providers=all_summaries(vault), active=active or '', voice=vs)
 
 
 def handle_login():
@@ -1197,9 +1249,9 @@ def handle_ask(msg):
 
 
 def handle_transcribe(msg):
-    """Transcribe recorded audio via the selected provider (OpenAI or Gemini)."""
-    provider = normalize_provider(msg.get('provider'))
-    if provider not in ('openai', 'gemini'):
+    """Transcribe recorded audio via Groq Whisper, Gemini, or OpenAI."""
+    raw_provider = str(msg.get('provider') or '').strip().lower()
+    if raw_provider not in ('groq', 'openai', 'gemini'):
         raise Problem('voice_unavailable')
     audio_b64 = msg.get('audio_b64')
     mime = str(msg.get('mime') or 'audio/webm').split(';')[0].strip()
@@ -1211,6 +1263,31 @@ def handle_transcribe(msg):
         raise Problem('request') from None
     if not raw or len(raw) > 1_200_000:
         raise Problem('size')
+
+    if raw_provider == 'groq':
+        with locked():
+            vault = load_vault()
+            groq_key = (vault.get('voice') or {}).get('groq_api_key', '')
+        if not groq_key:
+            raise Problem('auth_key')
+        ext = 'ogg' if 'ogg' in mime else ('mp4' if 'mp4' in mime else ('wav' if 'wav' in mime else 'webm'))
+        with NET.post(
+            GROQ_API + '/audio/transcriptions',
+            headers={'Authorization': 'Bearer ' + groq_key},
+            files={'file': (f'voice.{ext}', raw, mime)},
+            data={'model': 'whisper-large-v3-turbo', 'response_format': 'json'},
+            allow_redirects=False,
+            timeout=(12, 60),
+        ) as r:
+            if r.status_code in (401, 403):
+                raise Problem('auth_key')
+            check(r)
+            text = str(r.json().get('text') or '').strip()
+        return emit('transcript', text=text, provider='groq')
+
+    provider = normalize_provider(raw_provider)
+    if provider not in ('openai', 'gemini'):
+        raise Problem('voice_unavailable')
 
     with locked():
         vault = load_vault()
@@ -1352,6 +1429,10 @@ def handle(msg):
         return handle_ask(msg)
     if op == 'transcribe':
         return handle_transcribe(msg)
+    if op == 'win_dictate':
+        return handle_win_dictate()
+    if op == 'voice_config':
+        return handle_voice_config(msg)
     raise Problem('request')
 
 

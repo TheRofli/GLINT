@@ -1,23 +1,52 @@
 'use strict';
-// Identify the owner tab and keep the GLINT sidebar persistent across tabs (like Yandex Alice).
+// GLINT background worker:
+// Supports 3 display modes:
+//   - 'sidepanel': native chrome.sidePanel (docked beside page like Yandex Alice, zero reloads)
+//   - 'overlay':   persistent cross-tab in-page iframe sidebar
+//   - 'window':    standalone floating dock popup window (bottom-right)
 
+const VALID_MODES = ['sidepanel', 'overlay', 'window'];
+let displayMode = 'sidepanel';
 let panelOpen = false;
+let dockWindowId = null;
 let stateLoaded = false;
+const standalonePorts = new Set();
 
 function isRestrictedUrl(url) {
   if (!url) return true;
   return /^(chrome|browser|edge|opera|vivaldi|about|chrome-extension|devtools|view-source):/i.test(url);
 }
 
-async function getPanelOpen() {
-  if (!stateLoaded) {
-    try {
-      const s = await chrome.storage.local.get('panelOpen');
-      panelOpen = !!s.panelOpen;
-    } catch {}
-    stateLoaded = true;
+function hydrateState() {
+  try {
+    chrome.storage.local.get(['displayMode', 'panelOpen'], s => {
+      if (chrome.runtime.lastError) return;
+      if (s && VALID_MODES.includes(s.displayMode)) displayMode = s.displayMode;
+      panelOpen = !!s?.panelOpen;
+      stateLoaded = true;
+    });
+  } catch {}
+}
+
+chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }).catch(() => {});
+hydrateState();
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.displayMode && VALID_MODES.includes(changes.displayMode.newValue)) {
+    displayMode = changes.displayMode.newValue;
   }
-  return panelOpen;
+  if (changes.panelOpen) panelOpen = !!changes.panelOpen.newValue;
+});
+
+async function ensureState() {
+  if (stateLoaded) return;
+  try {
+    const s = await chrome.storage.local.get(['displayMode', 'panelOpen']);
+    if (VALID_MODES.includes(s.displayMode)) displayMode = s.displayMode;
+    panelOpen = !!s.panelOpen;
+  } catch {}
+  stateLoaded = true;
 }
 
 async function setPanelOpen(open) {
@@ -26,23 +55,235 @@ async function setPanelOpen(open) {
   try { await chrome.storage.local.set({ panelOpen }); } catch {}
 }
 
+async function setDisplayMode(mode) {
+  if (!VALID_MODES.includes(mode)) return;
+  displayMode = mode;
+  stateLoaded = true;
+  try { await chrome.storage.local.set({ displayMode: mode }); } catch {}
+  if (mode !== 'overlay') {
+    panelOpen = false;
+    try { await chrome.storage.local.set({ panelOpen: false }); } catch {}
+    try {
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (active?.id && !isRestrictedUrl(active.url)) {
+        chrome.tabs.sendMessage(active.id, { type: 'glint-set-open', open: false }, { frameId: 0 }).catch(() => {});
+      }
+    } catch {}
+  }
+  if (mode !== 'window' && dockWindowId !== null) {
+    const wid = dockWindowId;
+    dockWindowId = null;
+    try { await chrome.windows.remove(wid); } catch {}
+  }
+}
+
 async function ensureAndSend(tabId, url, message) {
   if (!tabId || isRestrictedUrl(url)) return;
   try {
     await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
   } catch {
-    if (!message.open) return; // Don't inject just to close a panel that isn't there.
+    if (!message.open) return;
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
         files: ['ui.js', 'search.js'],
       });
       await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
-    } catch {
-      // Restricted page or navigation interrupted; ignore silently.
-    }
+    } catch {}
   }
 }
+
+// Self-contained read-only page snapshot injected into active tab for standalone modes
+function pageExtractorFn() {
+  const google = /(^|\.)google\./.test(location.hostname);
+  const yandex = /(^|\.)(ya|yandex)\./.test(location.hostname);
+  const isSearch = (google || yandex) && /^\/search(?:\/|$)/.test(location.pathname);
+  const term = isSearch ? (new URL(location.href).searchParams.get(google ? 'q' : 'text')?.trim() || '') : '';
+  const dark = (() => {
+    for (const el of [document.body, document.documentElement]) {
+      if (!el) continue;
+      const rgb = getComputedStyle(el).backgroundColor.match(/[\d.]+/g)?.map(Number);
+      if (rgb && (rgb.length === 3 || rgb[3] > 0.5)) return rgb[0] * 0.3 + rgb[1] * 0.6 + rgb[2] * 0.1 < 140;
+    }
+    return matchMedia('(prefers-color-scheme: dark)').matches;
+  })();
+
+  if (isSearch && term) {
+    const results = [];
+    const seen = new Set();
+    const containers = google
+      ? document.querySelectorAll('#rso .g, #rso [data-snf], #search .MjjYud')
+      : document.querySelectorAll('.serp-item, li.serp-item');
+    for (const node of containers) {
+      if (results.length >= 6) break;
+      const heading = node.querySelector('h3, h2, .OrganicTitle-LinkText');
+      const link = heading?.closest('a[href]') || node.querySelector('a[href^="http"]');
+      if (!heading || !link) continue;
+      const url = link.href || '';
+      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      const title = heading.textContent.replace(/\s+/g, ' ').trim().slice(0, 140);
+      if (!title) continue;
+      const sn = node.querySelector('.VwiC3b, [data-sncf], .OrganicTextContentSpan, .TextContainer, .organic__text');
+      const snippet = (sn?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+      seen.add(url);
+      let domain = '';
+      try { domain = new URL(url).hostname.replace(/^www\./, ''); } catch {}
+      results.push({ title, snippet, url, domain });
+    }
+    return { mode: 'search', term, engine: google ? 'google' : 'yandex', dark, results, pageContext: null };
+  }
+
+  const selection = (window.getSelection?.()?.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+  const src = document.querySelector('main, article, [role="main"]') || document.body;
+  const excerpt = src
+    ? (src.innerText || src.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 3500)
+    : '';
+  const links = [];
+  const seenL = new Set();
+  if (src) {
+    for (const a of src.querySelectorAll('a[href]')) {
+      if (links.length >= 25) break;
+      const href = a.href || '';
+      if (!/^https?:\/\//i.test(href) || seenL.has(href)) continue;
+      const text = (a.innerText || a.textContent || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+      if (text.length < 3) continue;
+      seenL.add(href);
+      links.push({ text, url: href });
+    }
+  }
+  return {
+    mode: 'page',
+    term: '',
+    engine: 'yandex',
+    dark,
+    results: [],
+    pageContext: {
+      mode: 'page',
+      title: (document.title || '').trim().slice(0, 180),
+      url: location.href,
+      domain: location.hostname.replace(/^www\./, ''),
+      selection,
+      excerpt,
+      links,
+    },
+  };
+}
+
+async function extractTabSnapshot(tab) {
+  if (!tab?.id || isRestrictedUrl(tab.url)) {
+    return { mode: 'page', term: '', engine: 'yandex', dark: true, results: [], pageContext: null };
+  }
+  try {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [0] },
+      func: pageExtractorFn,
+    });
+    if (result) return result;
+  } catch {}
+  return { mode: 'page', term: '', engine: 'yandex', dark: true, results: [], pageContext: null };
+}
+
+async function getActiveBrowserTab() {
+  try {
+    const wins = await chrome.windows.getAll({ windowTypes: ['normal'], populate: true });
+    const focused = wins.find(w => w.focused) || wins[0];
+    return focused?.tabs?.find(t => t.active) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function broadcastContextToStandalone(tab) {
+  if (!standalonePorts.size) return;
+  const target = tab || (await getActiveBrowserTab());
+  const snap = await extractTabSnapshot(target);
+  for (const port of standalonePorts) {
+    try { port.postMessage({ type: 'context', ...snap }); } catch {}
+  }
+}
+
+async function toggleDockWindow(sourceTab) {
+  if (dockWindowId !== null) {
+    try {
+      await chrome.windows.remove(dockWindowId);
+      dockWindowId = null;
+      return;
+    } catch {
+      dockWindowId = null;
+    }
+  }
+  let width = 430;
+  let height = 740;
+  let left;
+  let top;
+  try {
+    const s = await chrome.storage.local.get('panelWidth');
+    if (Number.isFinite(Number(s.panelWidth))) width = Math.max(360, Math.min(720, Math.round(Number(s.panelWidth))));
+    const win = sourceTab?.windowId ? await chrome.windows.get(sourceTab.windowId) : null;
+    if (win && Number.isFinite(win.width) && Number.isFinite(win.height)) {
+      height = Math.max(540, Math.min(win.height - 40, 820));
+      left = Math.max(0, (win.left || 0) + win.width - width - 18);
+      top = Math.max(0, (win.top || 0) + win.height - height - 24);
+    }
+  } catch {}
+  const opts = {
+    url: chrome.runtime.getURL('panel.html#window'),
+    type: 'popup',
+    width,
+    height,
+    focused: true,
+  };
+  if (left !== undefined) opts.left = Math.round(left);
+  if (top !== undefined) opts.top = Math.round(top);
+  try {
+    const created = await chrome.windows.create(opts);
+    dockWindowId = created?.id ?? null;
+  } catch {}
+}
+
+chrome.windows.onRemoved.addListener(wid => {
+  if (wid === dockWindowId) dockWindowId = null;
+});
+
+chrome.runtime.onConnect.addListener(port => {
+  if (port.sender?.id !== chrome.runtime.id) return;
+  if (port.name !== 'standalone-panel:sidepanel' && port.name !== 'standalone-panel:window') return;
+  standalonePorts.add(port);
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    standalonePorts.delete(port);
+  });
+  port.onMessage.addListener(async msg => {
+    if (!msg) return;
+    if (msg.type === 'getContext') {
+      const tab = await getActiveBrowserTab();
+      const snap = await extractTabSnapshot(tab);
+      try { port.postMessage({ type: 'context', ...snap }); } catch {}
+    } else if (msg.type === 'switchMode' && VALID_MODES.includes(msg.mode)) {
+      await setDisplayMode(msg.mode);
+    } else if (msg.type === 'resizeWindow' && dockWindowId !== null) {
+      const w = msg.wide ? 680 : 430;
+      try {
+        await chrome.windows.update(dockWindowId, { width: w });
+        await chrome.storage.local.set({ panelWidth: w });
+        port.postMessage({ type: 'widthChanged', wide: !!msg.wide });
+      } catch {}
+    }
+  });
+  (async () => {
+    const tab = await getActiveBrowserTab();
+    const snap = await extractTabSnapshot(tab);
+    const s = await chrome.storage.local.get('panelWidth').catch(() => ({}));
+    try {
+      port.postMessage({
+        type: 'init',
+        ...snap,
+        wide: Number(s.panelWidth) > 560,
+        hostKind: port.name.endsWith('window') ? 'window' : 'sidepanel',
+      });
+    } catch {}
+  })();
+});
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
@@ -57,28 +298,63 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message?.type === 'glint-panel-state' && sender.tab) {
     setPanelOpen(!!message.open);
+    return;
+  }
+  if (message?.type === 'glint-switch-mode' && VALID_MODES.includes(message.mode)) {
+    setDisplayMode(message.mode);
   }
 });
 
-chrome.action.onClicked.addListener(async tab => {
-  if (!tab?.id || isRestrictedUrl(tab.url)) return;
-  const nextOpen = !(await getPanelOpen());
-  await setPanelOpen(nextOpen);
-  await ensureAndSend(tab.id, tab.url, { type: 'glint-set-open', open: nextOpen });
+// Keep action.onClicked synchronous when opening chrome.sidePanel (preserves user gesture!)
+chrome.action.onClicked.addListener(tab => {
+  if (!tab?.id) return;
+  if (displayMode === 'sidepanel' && chrome.sidePanel?.open) {
+    try {
+      chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {
+        if (!isRestrictedUrl(tab.url)) {
+          setPanelOpen(true);
+          ensureAndSend(tab.id, tab.url, { type: 'glint-set-open', open: true });
+        }
+      });
+      return;
+    } catch {
+      // Fallback below if browser rejects sidePanel.open synchronously
+    }
+  }
+  if (displayMode === 'window') {
+    toggleDockWindow(tab);
+    return;
+  }
+  if (isRestrictedUrl(tab.url)) return;
+  (async () => {
+    await ensureState();
+    const nextOpen = !panelOpen;
+    await setPanelOpen(nextOpen);
+    await ensureAndSend(tab.id, tab.url, { type: 'glint-set-open', open: nextOpen });
+  })();
 });
 
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
-  const open = await getPanelOpen();
+  await ensureState();
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!tab || isRestrictedUrl(tab.url)) return;
-    await ensureAndSend(tab.id, tab.url, { type: 'glint-set-open', open });
+    if (!tab) return;
+    if (standalonePorts.size > 0 && !isRestrictedUrl(tab.url)) {
+      await broadcastContextToStandalone(tab);
+    }
+    if (displayMode === 'overlay' && !isRestrictedUrl(tab.url)) {
+      await ensureAndSend(tab.id, tab.url, { type: 'glint-set-open', open: panelOpen });
+    }
   } catch {}
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== 'complete' || !tab?.active || isRestrictedUrl(tab.url)) return;
-  if (await getPanelOpen()) {
+  await ensureState();
+  if (standalonePorts.size > 0) {
+    await broadcastContextToStandalone(tab);
+  }
+  if (displayMode === 'overlay' && panelOpen) {
     await ensureAndSend(tabId, tab.url, { type: 'glint-set-open', open: true });
   }
 });

@@ -57,6 +57,9 @@ const scrollDownBtn = $('#scrollDownBtn');
 const mpHiddenInfo = $('#mpHiddenInfo');
 
 let source = null;
+let hostKind = 'overlay'; // 'sidepanel' | 'overlay' | 'window'
+let displayMode = 'sidepanel';
+let voiceState = { groq_connected: false, groq_hint: '' };
 let wire = null;
 let busy = '';
 let statusSynced = false;
@@ -115,7 +118,6 @@ function el(tag, cls, text) {
 $('#backBtn').append(searchIcon('back', 18));
 newChatTopBtn.append(searchIcon('plus', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
-$('#voiceSoonIcon').append(searchIcon('mic', 17));
 $('#closeBtn').append(searchIcon('close', 17));
 $('#detachBtn').append(searchIcon('close', 14));
 $('#plusBtn').append(searchIcon('plus', 19));
@@ -184,7 +186,7 @@ function buildPageSuggestions() {
   ];
 }
 
-// Expressive Google Sans Flex / Roboto Flex contrasting greeting (thin narrow + bold wide slanted!)
+// Expressive Google Sans Flex / Roboto Flex contrasting greeting — only rebuild DOM when key changes (fixes re-animation!)
 function renderGreetingAndSuggestions() {
   const email = providersState.openai?.hint || '';
   let name = '';
@@ -192,29 +194,38 @@ function renderGreetingAndSuggestions() {
     const raw = email.split('@')[0].split(/[._-]/)[0];
     if (raw && raw.length >= 2 && raw.length <= 18) name = raw[0].toUpperCase() + raw.slice(1);
   }
-  const line1 = el('span', 'greetLine');
-  if (name) {
-    line1.append(el('span', 'greetThin', 'Привет,'), el('span', 'greetBold', name + '!'));
-  } else {
-    line1.append(el('span', 'greetBold', 'Привет!'));
+  const greetKey = name || '_anon';
+  if (greetingEl.dataset.key !== greetKey) {
+    greetingEl.dataset.key = greetKey;
+    const line1 = el('span', 'greetLine');
+    if (name) {
+      line1.append(el('span', 'greetThin', 'Привет,'), el('span', 'greetBold', name + '!'));
+    } else {
+      line1.append(el('span', 'greetBold', 'Привет!'));
+    }
+    const line2 = el('span', 'greetLine');
+    line2.append(el('span', 'greetThin', 'Чем помочь'), el('span', 'greetAccent', 'сегодня?'));
+    greetingEl.replaceChildren(line1, line2);
   }
-  const line2 = el('span', 'greetLine');
-  line2.append(el('span', 'greetThin', 'Чем помочь'), el('span', 'greetAccent', 'сегодня?'));
-  greetingEl.replaceChildren(line1, line2);
 
-  suggestionsEl.replaceChildren();
-  for (const [label, prompt] of buildPageSuggestions()) {
-    const btn = el('button', 'suggestionPill m3-layer', label);
-    btn.type = 'button';
-    btn.addEventListener('click', e => {
-      if (!e.isTrusted) return;
-      if (!anyConnected()) { openModelPopover('providers'); return; }
-      attached = true;
-      updateAttachUi();
-      inputEl.value = prompt;
-      submit();
-    });
-    suggestionsEl.append(btn);
+  const suggs = buildPageSuggestions();
+  const suggKey = suggs.map(s => s[0]).join('|');
+  if (suggestionsEl.dataset.key !== suggKey) {
+    suggestionsEl.dataset.key = suggKey;
+    suggestionsEl.replaceChildren();
+    for (const [label, prompt] of suggs) {
+      const btn = el('button', 'suggestionPill m3-layer', label);
+      btn.type = 'button';
+      btn.addEventListener('click', e => {
+        if (!e.isTrusted) return;
+        if (!anyConnected()) { openModelPopover('providers'); return; }
+        attached = true;
+        updateAttachUi();
+        inputEl.value = prompt;
+        submit();
+      });
+      suggestionsEl.append(btn);
+    }
   }
   connectHintBtn.hidden = anyConnected();
   homeHero.hidden = history.length > 0 || !!draft || !!pending;
@@ -322,8 +333,14 @@ function setView(view, tab) {
 }
 
 function syncGeneralTab() {
+  $$('#modeSegGroup .segBtn').forEach(b => b.classList.toggle('active', b.dataset.modeVal === displayMode));
   $$('#themeSegGroup .segBtn').forEach(b => b.classList.toggle('active', b.dataset.themeVal === themeMode));
   $$('#widthSegGroup .segBtn').forEach(b => b.classList.toggle('active', (b.dataset.widthVal === 'wide') === isWide));
+  const hideWidth = hostKind === 'sidepanel';
+  const wf = $('#widthPrefField');
+  if (wf) wf.hidden = hideWidth;
+  const mw = $('#menuWidth');
+  if (mw) mw.hidden = hideWidth;
 }
 
 function applyTheme() {
@@ -535,23 +552,47 @@ function applyModelsPreset(preset) {
   if (!modelPopover.hidden && !mpModelsPage.hidden) renderModelsList();
 }
 
+function updateGroqUi() {
+  const ok = !!voiceState.groq_connected;
+  const pill = $('#state-groq');
+  if (pill) { pill.textContent = ok ? 'Подключён' : 'Не подключён'; pill.classList.toggle('ok', ok); }
+  const hint = $('#hint-groq');
+  if (hint) hint.textContent = ok ? `Ключ: ${voiceState.groq_hint || 'активен'} · whisper-large-v3-turbo.` : 'Бесплатный быстрый Whisper (whisper-large-v3-turbo). Ключ шифруется в Windows DPAPI.';
+  const form = $('#form-groq');
+  if (form) form.hidden = ok;
+  const conn = $('#connected-groq');
+  if (conn) conn.hidden = !ok;
+}
+
 function renderVoiceOptions() {
   const wrap = $('#voiceOptions');
   wrap.replaceChildren();
   const defs = [
-    ['Авто', 'Автоматически подберёт доступный голосовой ввод без установок'],
-    ['Браузер (Web Speech)', 'Распознавание силами браузера — появится в ближайшем обновлении'],
-    ['Gemini Audio', 'Опциональная транскрибация через подключённый Gemini API'],
+    ['auto', 'Авто', 'Groq → Gemini → Диктовка Windows (Win+H)', true, 'Авто'],
+    ['windows', 'Диктовка Windows (Win+H)', 'Встроенный голосовой ввод ОС без ключей и установок', true, 'Встроен'],
+    ['browser', 'Браузер (Web Speech)', 'Встроенное распознавание речи браузера', true, 'Тест'],
+    ['gemini', 'Gemini 2.5 Flash', 'Аудио через подключённый API-ключ Gemini', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Нет ключа'],
+    ['groq', 'Groq Whisper', 'Бесплатный быстрый whisper-large-v3-turbo', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
   ];
-  for (const [title, sub] of defs) {
-    const card = el('button', 'voiceOptionCard');
-    card.type = 'button';
-    card.disabled = true;
+  for (const [id, title, sub, enabled, badge] of defs) {
+    const btn = el('button', 'voiceOptionCard m3-layer' + (voiceProvider === id ? ' active' : ''));
+    btn.type = 'button';
+    btn.disabled = !enabled;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(voiceProvider === id));
     const txt = el('span', 'voiceOptText');
     txt.append(el('span', 'voiceOptTitle', title), el('span', 'voiceOptSub', sub));
-    card.append(txt, el('span', 'soonPill', 'Скоро'));
-    wrap.append(card);
+    const pill = el('span', 'statePill' + (enabled && (id === 'gemini' || id === 'groq' || id === 'windows') ? ' ok' : ''), badge);
+    btn.append(txt, pill);
+    btn.addEventListener('click', () => {
+      if (!enabled) return;
+      voiceProvider = id;
+      chrome.storage.local.set({ voiceProvider }).catch(() => {});
+      renderVoiceOptions();
+    });
+    wrap.append(btn);
   }
+  updateGroqUi();
 }
 
 function openEffortSubmenu(provider, model) {
@@ -1007,6 +1048,12 @@ function disconnect() { const old = wire; wire = null; old?.disconnect(); }
 function stop() { disconnect(); fail('stopped'); }
 
 function applyProvidersPayload(payload) {
+  if (payload?.voice && typeof payload.voice === 'object') {
+    voiceState = {
+      groq_connected: !!payload.voice.groq_connected,
+      groq_hint: payload.voice.groq_hint || '',
+    };
+  }
   if (!payload?.providers) return;
   providersState = { ...providersState, ...payload.providers };
   // Cache ONLY non-secret UI snapshot for instant zero-flicker first paint (never tokens/keys/connection nonces).
@@ -1021,7 +1068,7 @@ function applyProvidersPayload(payload) {
       insecure_tls: !!st.insecure_tls,
     };
   }
-  chrome.storage.local.set({ providersCache: snapshot }).catch(() => {});
+  chrome.storage.local.set({ providersCache: snapshot, voiceCache: voiceState }).catch(() => {});
 }
 
 async function onProvidersReady(msg, op) {
@@ -1068,12 +1115,15 @@ function run(op, data = {}) {
       inputEl.hidden = true;
       composerWave.hidden = false;
       setStatus(false);
+    } else if (op === 'win_dictate') {
+      setStatus(false);
     } else {
       inputEl.hidden = false;
       composerWave.hidden = true;
       const labels = {
         login: 'Заверши вход в браузере…',
         connect: 'Проверяю ключ…',
+        voice_config: 'Проверяю ключ…',
         models: 'Обновляю модели…',
         logout: 'Отключаю…',
         ask: '',
@@ -1118,6 +1168,20 @@ function run(op, data = {}) {
       }
       busy = '';
       setStatus();
+      inputEl.hidden = false;
+      composerWave.hidden = true;
+      if (msg.type === 'dictate_triggered') {
+        syncControls();
+        return;
+      }
+      if (msg.type === 'voice_ready') {
+        applyProvidersPayload({ voice: msg.voice });
+        $('#input-groq-key').value = '';
+        updateGroqUi();
+        if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
+        syncControls();
+        return;
+      }
       if (msg.type === 'transcript') {
         if (msg.text) {
           const prefix = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
@@ -1154,24 +1218,34 @@ function run(op, data = {}) {
 }
 
 function resizeInput() { inputEl.style.height = 'auto'; inputEl.style.height = inputEl.scrollHeight + 'px'; }
-function hidePanel() { if (recording) stopVoice(); closePopovers(); try { source?.postMessage({ type: 'hide' }); } catch {} }
+function hidePanel() {
+  if (recording) stopVoice();
+  closePopovers();
+  if (hostKind !== 'overlay') {
+    window.close();
+    return;
+  }
+  try { source?.postMessage({ type: 'hide' }); } catch {}
+}
 
-// Voice Input: subscription-backed (OpenAI / Gemini) with browser Web Speech fallback
+// Voice Input: auto (Groq -> Gemini -> Windows Win+H), Windows Win+H, Web Speech, Gemini, Groq
 function resolveVoiceProvider() {
-  if (voiceProvider === 'browser') return 'browser';
-  if (voiceProvider === 'openai' && providersState.openai?.connected) return 'openai';
+  if (voiceProvider === 'windows' || voiceProvider === 'browser') return voiceProvider;
+  if (voiceProvider === 'groq' && voiceState.groq_connected) return 'groq';
   if (voiceProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
   if (voiceProvider === 'auto') {
-    if (activeProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
-    if (activeProvider === 'openai' && providersState.openai?.connected) return 'openai';
+    if (voiceState.groq_connected) return 'groq';
     if (providersState.gemini?.connected) return 'gemini';
-    if (providersState.openai?.connected) return 'openai';
+    return 'windows';
   }
-  return 'browser';
+  return 'windows';
 }
 
 function stopVoice() {
   recording = false;
+  voiceBtn.classList.remove('recording');
+  voiceBtn.setAttribute('aria-pressed', 'false');
+  voiceBtn.replaceChildren(searchIcon('mic', 17));
   inputEl.hidden = false;
   composerWave.hidden = true;
   try { recognition?.stop(); } catch {}
@@ -1182,17 +1256,107 @@ function stopVoice() {
   }
 }
 
+function startWindowsDictation() {
+  if (currentView !== 'chat') setView('chat');
+  inputEl.focus();
+  voiceBtn.classList.add('recording');
+  setTimeout(() => voiceBtn.classList.remove('recording'), 900);
+  run('win_dictate');
+}
+
+async function startVoiceViaProvider(provider) {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    return startWindowsDictation();
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    notice('Нет доступа к микрофону', 'Разреши микрофон в браузере или используй диктовку Windows (Win+H).', [
+      ['Win+H', startWindowsDictation, 'mic', true],
+    ]);
+    return;
+  }
+  audioChunks = [];
+  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+  mediaRecorder = new MediaRecorder(mediaStream, { mimeType: mime });
+  mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    const blob = new Blob(audioChunks, { type: mime });
+    audioChunks = [];
+    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+    if (!blob.size) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      if (!b64) return;
+      run('transcribe', { provider, audio_b64: b64, mime: mime.split(';')[0] });
+    };
+    reader.readAsDataURL(blob);
+  };
+  recording = true;
+  voiceBtn.classList.add('recording');
+  voiceBtn.setAttribute('aria-pressed', 'true');
+  voiceBtn.replaceChildren(searchIcon('waveform', 17));
+  mediaRecorder.start();
+}
+
+function startBrowserSpeech() {
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) {
+    notice('Web Speech недоступен', 'Этот браузер не отдаёт SpeechRecognition — переключись на диктовку Windows (Win+H).', [
+      ['Win+H', startWindowsDictation, 'mic', true],
+    ]);
+    return;
+  }
+  const baseText = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
+  recognition = new Speech();
+  recognition.lang = 'ru-RU';
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.onresult = ev => {
+    let text = '';
+    for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
+    inputEl.value = baseText + text;
+    resizeInput();
+    syncControls();
+  };
+  recognition.onerror = ev => {
+    stopVoice();
+    const err = ev?.error || 'unknown';
+    if (err === 'no-speech' || err === 'aborted') return;
+    notice('Ошибка Web Speech', `Браузер вернул «${err}». Попробуй диктовку Windows (Win+H) или Groq Whisper.`, [
+      ['Win+H', startWindowsDictation, 'mic', true],
+      ['Голос', () => setView('settings', 'voice'), 'sliders', false],
+    ]);
+  };
+  recognition.onend = () => stopVoice();
+  recording = true;
+  voiceBtn.classList.add('recording');
+  voiceBtn.setAttribute('aria-pressed', 'true');
+  voiceBtn.replaceChildren(searchIcon('waveform', 17));
+  try { recognition.start(); } catch { stopVoice(); startWindowsDictation(); }
+}
+
 function toggleVoice() {
-  // Voice input is intentionally disabled ("coming soon") with zero extra installs.
+  if (recording) return stopVoice();
+  const vp = resolveVoiceProvider();
+  if (vp === 'windows') startWindowsDictation();
+  else if (vp === 'browser') startBrowserSpeech();
+  else startVoiceViaProvider(vp);
 }
 
 async function loadPrefs() {
   try {
     const p = await chrome.storage.local.get([
-      'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode',
+      'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
       'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'activeSession',
+      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession',
     ]);
+    if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
+    if (p.voiceCache && typeof p.voiceCache === 'object') {
+      voiceState = { groq_connected: !!p.voiceCache.groq_connected, groq_hint: p.voiceCache.groq_hint || '' };
+    }
     if (p.providersCache && typeof p.providersCache === 'object') {
       for (const id of PROVIDERS) {
         if (p.providersCache[id] && typeof p.providersCache[id] === 'object') {
@@ -1215,7 +1379,7 @@ async function loadPrefs() {
     if (p.themeMode && ['auto', 'dark', 'light'].includes(p.themeMode)) themeMode = p.themeMode;
     if (typeof p.autoSend === 'boolean') autoSend = p.autoSend;
     if (typeof p.attachByDefault === 'boolean') attachByDefault = p.attachByDefault;
-    if (['auto', 'openai', 'gemini', 'browser'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
+    if (['auto', 'windows', 'browser', 'gemini', 'groq'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
     if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
     if (panelMode !== 'search' && p.activeSession && Array.isArray(p.activeSession.history) && p.activeSession.history.length) {
@@ -1230,6 +1394,7 @@ async function loadPrefs() {
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
+  updateGroqUi();
 }
 
 async function init(msg) {
@@ -1251,26 +1416,45 @@ async function init(msg) {
 }
 
 async function connectToHost() {
-  if (window.top === window || !/^#[a-f0-9-]{36}$/.test(location.hash)) return;
-  const tab = await chrome.runtime.sendMessage({ type: 'owner' });
-  if (!Number.isInteger(tab)) return;
-  source = chrome.tabs.connect(tab, { name: 'panel/' + location.hash.slice(1), frameId: 0 });
-  source.onMessage.addListener(msg => {
+  const handleHostMsg = msg => {
     if (!msg) return;
-    if (msg.type === 'init') init(msg);
-    else if (msg.type === 'shown') {
+    if (msg.type === 'init') {
+      if (msg.hostKind) hostKind = msg.hostKind;
+      init(msg);
+      syncGeneralTab();
+    } else if (msg.type === 'shown') {
       systemDark = !!msg.dark;
       if (Array.isArray(msg.results)) pageResults = msg.results;
       if (msg.pageContext) pageContext = msg.pageContext;
       applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
       try { source?.postMessage({ type: 'getContext' }); } catch {}
     } else if (msg.type === 'context') {
+      if (typeof msg.dark === 'boolean') systemDark = msg.dark;
+      if (msg.mode) panelMode = msg.mode;
+      if (typeof msg.term === 'string') searchTerm = msg.term;
+      if (msg.engine) searchEngine = msg.engine;
       if (Array.isArray(msg.results)) pageResults = msg.results;
-      if (msg.pageContext) pageContext = msg.pageContext;
-      updateAttachUi(); renderGreetingAndSuggestions();
+      if ('pageContext' in msg) pageContext = msg.pageContext || null;
+      applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
     } else if (msg.type === 'widthChanged') { isWide = !!msg.wide; applyWidthMenu(); }
-  });
-  source.onDisconnect.addListener(() => { void chrome.runtime.lastError; disconnect(); initialized = false; document.body.replaceChildren(); });
+  };
+
+  if (window.top !== window && /^#[a-f0-9-]{36}$/.test(location.hash)) {
+    hostKind = 'overlay';
+    const tab = await chrome.runtime.sendMessage({ type: 'owner' });
+    if (!Number.isInteger(tab)) return;
+    source = chrome.tabs.connect(tab, { name: 'panel/' + location.hash.slice(1), frameId: 0 });
+    source.onMessage.addListener(handleHostMsg);
+    source.onDisconnect.addListener(() => { void chrome.runtime.lastError; disconnect(); initialized = false; document.body.replaceChildren(); });
+    return;
+  }
+
+  // Standalone mode: native chrome.sidePanel or floating dock popup window
+  hostKind = location.hash === '#window' ? 'window' : 'sidepanel';
+  document.body.style.borderLeft = 'none';
+  source = chrome.runtime.connect({ name: 'standalone-panel:' + hostKind });
+  source.onMessage.addListener(handleHostMsg);
+  source.onDisconnect.addListener(() => { void chrome.runtime.lastError; disconnect(); });
 }
 
 // Event wiring
@@ -1290,7 +1474,11 @@ $('#menuTheme').addEventListener('click', () => {
   chrome.storage.local.set({ themeMode }).catch(() => {});
   applyTheme();
 });
-$('#menuWidth').addEventListener('click', () => { closePopovers(); try { source?.postMessage({ type: 'toggleWidth' }); } catch {} });
+$('#menuWidth').addEventListener('click', () => {
+  closePopovers();
+  if (hostKind === 'window') { try { source?.postMessage({ type: 'resizeWindow', wide: !isWide }); } catch {} }
+  else { try { source?.postMessage({ type: 'toggleWidth' }); } catch {} }
+});
 $('#clearHistoryBtn').addEventListener('click', () => { recentChats = []; chrome.storage.local.set({ recentChats: [] }).catch(() => {}); renderHistoryList(); });
 connectHintBtn.addEventListener('click', e => { e.stopPropagation(); openModelPopover('providers'); });
 
@@ -1316,6 +1504,12 @@ $$('#settingsTabs .m3-tab').forEach(btn => btn.addEventListener('click', () => s
 $('#modelsPresetTop3').addEventListener('click', () => applyModelsPreset('top3'));
 $('#modelsPresetAll').addEventListener('click', () => applyModelsPreset('all'));
 $('#modelsPresetActive').addEventListener('click', () => applyModelsPreset('active'));
+$$('#modeSegGroup .segBtn').forEach(btn => btn.addEventListener('click', () => {
+  displayMode = btn.dataset.modeVal;
+  chrome.storage.local.set({ displayMode }).catch(() => {});
+  try { chrome.runtime.sendMessage({ type: 'glint-switch-mode', mode: displayMode }).catch(() => {}); } catch {}
+  syncGeneralTab();
+}));
 $$('#themeSegGroup .segBtn').forEach(btn => btn.addEventListener('click', () => {
   themeMode = btn.dataset.themeVal;
   chrome.storage.local.set({ themeMode }).catch(() => {});
@@ -1323,7 +1517,10 @@ $$('#themeSegGroup .segBtn').forEach(btn => btn.addEventListener('click', () => 
 }));
 $$('#widthSegGroup .segBtn').forEach(btn => btn.addEventListener('click', () => {
   const wantWide = btn.dataset.widthVal === 'wide';
-  if (wantWide !== isWide) { try { source?.postMessage({ type: 'toggleWidth' }); } catch {} }
+  if (wantWide !== isWide) {
+    if (hostKind === 'window') { try { source?.postMessage({ type: 'resizeWindow', wide: wantWide }); } catch {} }
+    else { try { source?.postMessage({ type: 'toggleWidth' }); } catch {} }
+  }
 }));
 $('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: activeProvider }));
 $('#mpOpenaiOauthBtn').addEventListener('click', () => run('login', { provider: 'openai' }));
@@ -1351,9 +1548,17 @@ $('#btn-gigachat-connect').addEventListener('click', () => {
 });
 $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provider: 'gigachat', connection: providersState.gigachat?.connection }));
 
+$('#btn-groq-connect').addEventListener('click', () => {
+  const k = $('#input-groq-key').value.trim();
+  if (!k) return fail('auth_key');
+  run('voice_config', { action: 'connect_groq', api_key: k });
+});
+$('#btn-groq-disconnect').addEventListener('click', () => run('voice_config', { action: 'disconnect_groq' }));
+
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 
+voiceBtn.addEventListener('click', toggleVoice);
 sendBtn.addEventListener('click', submit);
 inputEl.addEventListener('input', () => { resizeInput(); syncControls(); });
 chatView.addEventListener('scroll', () => { scrollDownBtn.hidden = currentView !== 'chat' || isNearBottom(180); });

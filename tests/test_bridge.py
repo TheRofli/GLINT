@@ -301,6 +301,58 @@ class StreamTests(unittest.TestCase):
             bridge.handle_transcribe({'provider': 'gemini', 'audio_b64': base64.b64encode(b'audio').decode(), 'mime': 'audio/webm'})
         self.assertEqual(emitted, [('transcript', {'text': 'Текст из Gemini', 'provider': 'gemini'})])
 
+    def test_groq_voice_config_and_transcribe(self):
+        fake_vault = {
+            'version': 2,
+            'providers': {'openai': {}, 'anthropic': {}, 'gemini': {}, 'gigachat': {}},
+            'voice': {},
+        }
+        fake_ctx = mock.MagicMock()
+        fake_ctx.__enter__.return_value = None
+        emitted = []
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge, 'save_vault'), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_voice_config({'action': 'connect_groq', 'api_key': 'gsk_test1234567890'})
+        self.assertTrue(fake_vault['voice']['groq_api_key'] == 'gsk_test1234567890')
+        self.assertEqual(emitted[0][0], 'voice_ready')
+        self.assertTrue(emitted[0][1]['voice']['groq_connected'])
+
+        fake_ok = mock.MagicMock(status_code=200)
+        fake_ok.json.return_value = {'text': 'Привет из Groq'}
+        fake_ok.__enter__.return_value = fake_ok
+        captured = {}
+        def fake_post(url, **kwargs):
+            captured['url'] = url
+            captured['data'] = kwargs.get('data')
+            return fake_ok
+        emitted.clear()
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge.NET, 'post', side_effect=fake_post), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_transcribe({'provider': 'groq', 'audio_b64': base64.b64encode(b'audio').decode(), 'mime': 'audio/webm'})
+        self.assertEqual(captured['url'], 'https://api.groq.com/openai/v1/audio/transcriptions')
+        self.assertEqual(captured['data']['model'], 'whisper-large-v3-turbo')
+        self.assertEqual(emitted, [('transcript', {'text': 'Привет из Groq', 'provider': 'groq'})])
+
+        emitted.clear()
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge, 'save_vault'), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_voice_config({'action': 'disconnect_groq'})
+        self.assertFalse(emitted[0][1]['voice']['groq_connected'])
+
+    def test_win_dictate(self):
+        emitted = []
+        with mock.patch.object(bridge, 'trigger_windows_dictation') as mock_trig, \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_win_dictate()
+        mock_trig.assert_called_once()
+        self.assertEqual(emitted, [('dictate_triggered', {})])
+
 
 if __name__ == '__main__':
     unittest.main()

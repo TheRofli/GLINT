@@ -221,7 +221,7 @@
     current.host.style.setProperty('--panel-w', w + 'px');
     current.host.classList.toggle('open', open);
     current.pageStyle.textContent = open
-      ? `@media(min-width:1040px){ html:root{width:calc(100% - ${w}px)!important;margin-left:0!important;margin-right:auto!important} }`
+      ? `@media(min-width:1040px){ html:root{width:calc(100% - ${w}px)!important;margin-left:0!important;margin-right:auto!important;overflow-x:hidden!important} body{max-width:100%!important;overflow-x:hidden!important} }`
       : '';
     button.setAttribute('aria-expanded', String(open));
     launcher.toggleAttribute('has-chat', true);

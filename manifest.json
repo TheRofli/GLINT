@@ -75,11 +75,15 @@
     "http://*/*",
     "https://*/*"
   ],
+  "side_panel": {
+    "default_path": "panel.html"
+  },
   "permissions": [
     "nativeMessaging",
     "storage",
     "activeTab",
     "scripting",
-    "tabs"
+    "tabs",
+    "sidePanel"
   ]
 }
