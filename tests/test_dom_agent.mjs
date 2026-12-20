@@ -331,4 +331,49 @@ function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, sc
   assert.ok(snap.elements.some(e => e.tag === 'button' && e.text === 'Москва'), 'Header city trigger must be prioritized for region goals');
 }
 
-console.log('PASS: all 8 DOM agent tests passed');
+// 9) Active modal ("Ваш город") exposes hasModal, modalText, inModal tag, and Vue <a> city pills without href
+{
+  const bgBtn = makeEl('button', {
+    text: 'Фильтр',
+    rect: { left: 20, top: 300, width: 100, height: 32 },
+  });
+  const modalInput = makeEl('input', {
+    attrs: { type: 'text', placeholder: 'Найти город' },
+    rect: { left: 300, top: 240, width: 280, height: 36 },
+  });
+  const cityPill = makeEl('a', {
+    text: 'Череповец',
+    attrs: { class: 'city-bubble' },
+    rect: { left: 320, top: 300, width: 110, height: 30 },
+  });
+  cityPill.className = 'city-bubble';
+  const modalDialog = makeEl('div', {
+    attrs: { role: 'dialog', 'aria-modal': 'true' },
+    rect: { left: 260, top: 160, width: 520, height: 380 },
+    text: 'Ваш город\nНайти город\nМосква Череповец',
+  });
+  modalDialog.className = 'modal-dialog';
+  modalDialog.contains = n => n === modalInput || n === cityPill;
+  modalDialog.querySelectorAll = sel => (sel.includes('city') ? [cityPill] : []);
+
+  const ctx = makeSandbox({ url: 'https://www.dns-shop.ru/shops/moscow/', nodes: [bgBtn, modalInput] });
+  const origQSA = ctx.document.querySelectorAll;
+  ctx.document.querySelectorAll = sel => {
+    if (sel.includes('[role="dialog"]')) return [modalDialog];
+    return origQSA(sel);
+  };
+  ctx.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'fixed', zIndex: '1000', backgroundColor: 'rgb(255,255,255)' });
+  vm.runInContext(domSnapshotSrc, ctx);
+  const snap = ctx.domSnapshotFn('Поменяй регион на Череповец');
+  assert.equal(snap.hasModal, true, 'hasModal must be true when dialog is visible');
+  assert.ok(snap.modalText.includes('Ваш город'), `Expected modalText to include dialog title, got: ${snap.modalText}`);
+  const inp = snap.elements.find(e => e.placeholder === 'Найти город');
+  const pill = snap.elements.find(e => e.text === 'Череповец');
+  assert.ok(inp && inp.inModal === true, 'Modal input must have inModal: true');
+  assert.ok(pill && pill.inModal === true, 'Vue <a> city pill without href inside modal must be captured with inModal: true');
+  const pillIdx = snap.elements.indexOf(pill);
+  const bgIdx = snap.elements.findIndex(e => e.text === 'Фильтр');
+  assert.ok(bgIdx === -1 || pillIdx < bgIdx, 'Modal city pill must rank ahead of background page controls');
+}
+
+console.log('PASS: all 9 DOM agent tests passed');

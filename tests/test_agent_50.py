@@ -581,6 +581,93 @@ class Agent50Tests(unittest.TestCase):
         self.assertTrue(emitted[0][1]['voice']['gigaam_installed'])
         self.assertFalse(emitted[0][1]['voice']['groq_connected'])
 
+    def test_51_youtube_video_helpers_and_srv3(self):
+        self.assertEqual(bridge._extract_yt_video_id('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12'), 'dQw4w9WgXcQ')
+        self.assertEqual(bridge._extract_yt_video_id('https://www.youtube.com/shorts/abc12345678?feature=share'), 'abc12345678')
+        self.assertEqual(bridge._extract_yt_video_id('https://youtu.be/xyz98765432'), 'xyz98765432')
+        self.assertEqual(bridge._extract_yt_video_id('https://example.com/watch?v=dQw4w9WgXcQ'), '')
+
+        self.assertEqual(
+            bridge._set_url_fmt('https://www.youtube.com/api/timedtext?v=abc&fmt=srv3&lang=ru', 'json3'),
+            'https://www.youtube.com/api/timedtext?v=abc&lang=ru&fmt=json3',
+        )
+
+        srv3 = (
+            '<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body>'
+            '<p t="1360" d="1680"><s>Привет</s> <s>мир</s></p>'
+            '<p t="65000" d="2000">Вторая глава</p>'
+            '</body></timedtext>'
+        )
+        blocks = bridge._parse_timedtext_xml(srv3)
+        self.assertEqual(len(blocks), 2)
+        self.assertIn('[00:01] Привет мир', blocks[0])
+        self.assertIn('[01:05] Вторая глава', blocks[1])
+
+        desc = 'Интро\n0:00 Вступление\n02:15 Обзор графики\n1:05:10 Итоги\nМузыка: test'
+        chs = bridge._parse_description_chapters(desc)
+        self.assertEqual(len(chs), 3)
+        self.assertEqual(chs[0], {'time': '0:00', 'title': 'Вступление'})
+        self.assertEqual(chs[2], {'time': '1:05:10', 'title': 'Итоги'})
+
+        # Nested "runs" array must not truncate captionTracks raw_decode parsing
+        html_doc = (
+            'var ytInitialPlayerResponse = {"captionTracks":['
+            '{"name":{"runs":[{"text":"Russian"}]},"languageCode":"ru","baseUrl":"https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ\\u0026lang=ru"}'
+            ']};'
+        )
+        self.assertEqual(
+            bridge._extract_yt_caption_url(html_doc),
+            'https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=ru',
+        )
+
+    def test_52_fetch_video_context_innertube_and_page_url_fallback(self):
+        fake_json3 = mock.MagicMock(status_code=200, text='{"events":[]}')
+        fake_json3.json.return_value = {
+            'events': [{'tStartMs': 5000, 'segs': [{'utf8': 'Тестовая реплика'}]}]
+        }
+        fake_innertube = {
+            'caption_url': 'https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&fmt=srv3&lang=ru',
+            'description': '0:00 Старт\n01:20 Тема\nПодробное описание ролика.',
+            'duration': 213,
+            'title': 'Demo',
+        }
+        with mock.patch.object(bridge, '_fetch_yt_innertube_player', return_value=fake_innertube), \
+             mock.patch.object(bridge.NET, 'get', return_value=fake_json3):
+            ctx = bridge.fetch_video_transcript_context(None, page_url='https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+        self.assertIn('Длительность: 03:33', ctx)
+        self.assertIn('[0:00] Старт', ctx)
+        self.assertIn('[00:05] Тестовая реплика', ctx)
+        self.assertIn('Описание видео:', ctx)
+
+    def test_53_agent_step_modal_marker_and_flagship_bailout_retry(self):
+        emitted = []
+        calls = []
+
+        def fake_call(provider, creds, model, sys_p, user_p, effort='', json_stop=False):
+            calls.append((model, effort, user_p))
+            if len(calls) == 1:
+                return '{"action":"done","done":true,"answer":"Не удалось сменить регион на Череповец."}'
+            return '{"action":"type","id":2,"text":"Череповец","submit":false,"label":"Найти город"}'
+
+        msg = self._base_msg(goal='Поменяй регион на Череповец', fast_agent=True, step_idx=1)
+        msg['page']['hasModal'] = True
+        msg['page']['modalText'] = 'Ваш город\nНайти город\nМосква Санкт-Петербург'
+        msg['page']['elements'] = [
+            {'id': 2, 'tag': 'input', 'inputType': 'text', 'placeholder': 'Найти город', 'inView': True, 'inModal': True, 'y': 240},
+        ]
+        with mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
+             mock.patch.object(bridge, 'load_vault', return_value=make_vault()), \
+             mock.patch.object(bridge, 'call_provider_text', side_effect=fake_call), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_agent_step(msg)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], 'gpt-6.2-sol')
+        self.assertIn('ОТКРЫТОЕ МОДАЛЬНОЕ ОКНО', calls[0][2])
+        self.assertIn('[MODAL]', calls[0][2])
+        self.assertIn('ОТКРЫТО АКТИВНОЕ МОДАЛЬНОЕ ОКНО', calls[1][2])
+        self.assertEqual(emitted[0][1]['plan']['action'], 'type')
+        self.assertEqual(emitted[0][1]['plan']['text'], 'Череповец')
+
 
 if __name__ == '__main__':
     unittest.main()

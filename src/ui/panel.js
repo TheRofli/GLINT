@@ -1652,6 +1652,9 @@ function ask() {
   if (attached && panelMode === 'page' && pageContext?.url) lastAskedUrl = pageContext.url;
   const isShopping = nextAskShopping || (attached && panelMode === 'page' && /(?:найд[иё]|поищ|дешевл|выгодн|где купить|сравни цен|cheaper|best price)/i.test(pending));
   nextAskShopping = false;
+  if (attached && pageContext?.url) {
+    packet.page_url = pageContext.url;
+  }
   if (attached && pageContext?.video) {
     packet.page_video = pageContext.video;
   }
@@ -1959,14 +1962,17 @@ async function runAgentLoop() {
           scrollY: snap.scrollY,
           scrollHeight: snap.scrollHeight,
           viewportHeight: snap.viewportHeight,
+          hasModal: !!snap.hasModal,
+          modalText: snap.modalText || '',
           excerpt: snap.excerpt,
           elements: snap.elements,
         },
         steps_log: stepsLog,
         chat_history: history.slice(-6).map(m => ({ role: m.role, content: String(m.content || '').slice(0, 260) })),
       };
-      if (step === 0 && attached && pageContext?.video) {
-        packet.page_video = pageContext.video;
+      if (step === 0) {
+        const videoMeta = snap.video || (attached ? pageContext?.video : null);
+        if (videoMeta) packet.page_video = videoMeta;
       }
       if (step === 0 && isShoppingGoal && pageContext) {
         packet.shopping = true;

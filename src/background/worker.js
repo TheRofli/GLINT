@@ -213,11 +213,16 @@ function pageExtractorFn() {
   })();
   const video = (() => {
     const vid = document.querySelector?.('video') || null;
-    const isYT = /(?:^|\.)youtube\.com$/i.test(location.hostname) && location.pathname.startsWith('/watch');
+    const ytIdMatch = /(?:^|\.)youtube\.com$/i.test(location.hostname)
+      ? (/^\/watch/.test(location.pathname)
+          ? (new URLSearchParams(location.search).get('v') || '')
+          : ((location.pathname.match(/^\/(?:shorts|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/) || [])[1] || ''))
+      : '';
+    const isYT = Boolean(ytIdMatch);
     if (!vid && !isYT) return null;
     const duration = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? Math.round(vid.duration) : 0;
     const currentTime = vid && Number.isFinite(vid.currentTime) && vid.currentTime >= 0 ? Math.round(vid.currentTime) : 0;
-    const videoId = isYT ? (new URLSearchParams(location.search).get('v') || '') : '';
+    const videoId = isYT ? ytIdMatch : '';
     const fmtSec = sec => {
       const s = Math.max(0, Math.round(sec));
       const h = Math.floor(s / 3600);
@@ -277,14 +282,36 @@ function pageExtractorFn() {
     }
     let captionUrl = '';
     if (isYT) {
+      const readBalancedArray = (str, startIdx) => {
+        if (str[startIdx] !== '[') return '';
+        let depth = 0;
+        let inStr = false;
+        let esc = false;
+        for (let i = startIdx; i < str.length; i++) {
+          const ch = str[i];
+          if (inStr) {
+            if (esc) esc = false;
+            else if (ch === '\\') esc = true;
+            else if (ch === '"') inStr = false;
+            continue;
+          }
+          if (ch === '"') inStr = true;
+          else if (ch === '[') depth++;
+          else if (ch === ']') {
+            depth--;
+            if (depth === 0) return str.slice(startIdx, i + 1);
+          }
+        }
+        return '';
+      };
       for (const sc of document.querySelectorAll('script')) {
         const txt = sc.textContent || '';
         const idx = txt.indexOf('"captionTracks":[');
         if (idx < 0) continue;
-        const m = /"captionTracks"\s*:\s*(\[.*?\])/.exec(txt.slice(idx));
-        if (!m) continue;
+        const arrStr = readBalancedArray(txt, idx + '"captionTracks":'.length);
+        if (!arrStr) continue;
         try {
-          const tracks = JSON.parse(m[1]);
+          const tracks = JSON.parse(arrStr);
           const best =
             tracks.find(t => String(t?.languageCode || '').toLowerCase().startsWith('ru') && t?.baseUrl) ||
             tracks.find(t => String(t?.languageCode || '').toLowerCase().startsWith('en') && t?.baseUrl) ||
@@ -753,7 +780,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         } else if (kind === 'type' && !act.submit) {
           await new Promise(r => setTimeout(r, 900));
         } else if (kind === 'click') {
-          await waitForPostActionSettle(tab.id, prevUrl, 2800, 1100);
+          await waitForPostActionSettle(tab.id, prevUrl, 3000, 1300);
           if (result.href && /^https?:\/\//i.test(result.href) && result.href !== prevUrl) {
             const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
             if (afterTab && afterTab.url === prevUrl) {
@@ -857,7 +884,27 @@ function waitForPostActionSettle(tabId, prevUrl, timeoutMs = 4500, minIdleMs = 9
 
 // Self-contained full-page goal-aware DOM element map extractor for GLINT Agent mode
 function domSnapshotFn(goal) {
-  for (const old of document.querySelectorAll('[data-glint-id]')) {
+  const isGlintOverlay = n => n?.id === '__glint_spotlight_host' || n?.id === '__glint_cursor_host';
+  const queryAllDeep = (root, selector, maxDepth = 5) => {
+    const out = [];
+    const seenQ = new Set();
+    const walk = (node, depth) => {
+      if (!node || depth > maxDepth || typeof node.querySelectorAll !== 'function') return;
+      for (const el of node.querySelectorAll(selector)) {
+        if (!seenQ.has(el)) {
+          seenQ.add(el);
+          out.push(el);
+        }
+      }
+      if (depth >= maxDepth) return;
+      for (const el of node.querySelectorAll('*')) {
+        if (el?.shadowRoot && !isGlintOverlay(el)) walk(el.shadowRoot, depth + 1);
+      }
+    };
+    walk(root, 0);
+    return out;
+  };
+  for (const old of queryAllDeep(document, '[data-glint-id]')) {
     old.removeAttribute('data-glint-id');
   }
   const SENSITIVE_RE = /passw|cvv|cvc|card.?num|cc-|otp|pin|secret|token/i;
@@ -903,21 +950,58 @@ function domSnapshotFn(goal) {
   const PRICE_RE = /(\d[\d\s\xa0]{1,8}\s*(?:₽|руб\.?|AUD|\$|€))/i;
   const SORT_RE = /популярн|подешевл|дешевл|сортиров|сначала деш|sort by|price.*low/i;
   const isRegionGoal = /регион|город|адрес|region|city|location/i.test(String(goal || ''));
-  const modalRoots = [...(document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [class*="popup" i], [class*="dialog" i]') || [])]
-    .filter(m => {
-      if (!m || typeof m.getAttribute !== 'function' || !isVisible(m)) return false;
-      const cls = String(m.className || '');
-      const isModalLike = m.tagName === 'DIALOG' || m.getAttribute('role') === 'dialog' || m.getAttribute('aria-modal') === 'true' || /modal|popup|dialog/i.test(cls);
-      if (!isModalLike) return false;
-      const mr = m.getBoundingClientRect();
-      if (mr.width < 180 || mr.height < 100) return false;
-      const cs = getComputedStyle(m);
-      const zi = Number(cs.zIndex) || 0;
-      return cs.position === 'fixed' || cs.position === 'absolute' || zi >= 100 || m.getAttribute('role') === 'dialog' || m.getAttribute('aria-modal') === 'true' || m.tagName === 'DIALOG';
-    });
+  const modalCandidates = [];
+  const modalSeen = new Set();
+  const addModalCand = m => {
+    if (!m || modalSeen.has(m) || isGlintOverlay(m) || typeof m.getAttribute !== 'function' || !isVisible(m)) return;
+    const tag = String(m.tagName || '').toUpperCase();
+    if (['HEADER', 'NAV', 'FOOTER', 'HTML', 'BODY'].includes(tag)) return;
+    const mr = m.getBoundingClientRect();
+    if (mr.width < 180 || mr.height < 100) return;
+    const cls = String(m.className || '');
+    const cs = getComputedStyle(m);
+    const zi = Number(cs.zIndex) || 0;
+    const isModalLike = tag === 'DIALOG' || m.getAttribute('role') === 'dialog' || m.getAttribute('aria-modal') === 'true' || /modal|popup|dialog|overlay|drawer/i.test(cls);
+    const isFixedLayer = cs.position === 'fixed' && zi >= 50 && mr.width >= 220 && mr.height >= 140;
+    if (isModalLike && (cs.position === 'fixed' || cs.position === 'absolute' || zi >= 50 || m.getAttribute('role') === 'dialog' || m.getAttribute('aria-modal') === 'true' || tag === 'DIALOG')) {
+      modalSeen.add(m);
+      modalCandidates.push(m);
+    } else if (isFixedLayer) {
+      modalSeen.add(m);
+      modalCandidates.push(m);
+    }
+  };
+  for (const m of queryAllDeep(document, '[role="dialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [class*="popup" i], [class*="dialog" i], [class*="overlay" i], [class*="drawer" i]')) {
+    addModalCand(m);
+  }
+  if (document.body?.children) {
+    for (const ch of document.body.children) {
+      addModalCand(ch);
+      if (ch?.children) {
+        for (const sub of ch.children) addModalCand(sub);
+      }
+    }
+  }
+  const modalRoots = modalCandidates;
   const isInsideModal = n => modalRoots.some(m => m === n || (typeof m.contains === 'function' && m.contains(n)));
 
-  for (const node of document.querySelectorAll(selector)) {
+  const candidateNodes = [...queryAllDeep(document, selector)];
+  if (modalRoots.length > 0) {
+    const modalExtraSel = 'a, li, [tabindex], [class*="item" i], [class*="city" i], [class*="suggest" i], [class*="option" i], [class*="result" i]';
+    const baseSet = new Set(candidateNodes);
+    for (const m of modalRoots) {
+      for (const el of queryAllDeep(m, modalExtraSel, 4)) {
+        if (baseSet.has(el) || !isVisible(el)) continue;
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 140) continue;
+        if (typeof el.querySelector === 'function' && el.querySelector('input, textarea, select, button')) continue;
+        baseSet.add(el);
+        candidateNodes.push(el);
+      }
+    }
+  }
+
+  for (const node of candidateNodes) {
     if (seen.has(node) || isSensitive(node) || !isVisible(node)) continue;
     const r = node.getBoundingClientRect();
     const rawTag = node.tagName.toLowerCase();
@@ -974,7 +1058,7 @@ function domSnapshotFn(goal) {
       (isInteractive ? 5 : 0) +
       (href && !href.includes('#') ? 2 : 0);
     seen.add(node);
-    const entry = { node, tag, role, text, href, inputType, placeholder, inView, y: Math.round(r.top + sy), score };
+    const entry = { node, tag, role, text, href, inputType, placeholder, inView, inModal, y: Math.round(r.top + sy), score };
     if (isInput) inputItems.push(entry);
     else if (isHeading) headingItems.push(entry);
     else otherItems.push(entry);
@@ -989,6 +1073,7 @@ function domSnapshotFn(goal) {
     const id = idx + 1;
     c.node.setAttribute('data-glint-id', String(id));
     const item = { id, tag: c.tag, text: c.text, inView: c.inView, y: c.y };
+    if (c.inModal) item.inModal = true;
     if (c.role) item.role = c.role;
     if (c.href) item.href = c.href;
     if (c.inputType) item.inputType = c.inputType;
@@ -999,10 +1084,37 @@ function domSnapshotFn(goal) {
     return item;
   });
 
+  const modalTextParts = [];
+  const modalSeenTxt = new Set();
+  for (const m of modalRoots) {
+    const mt = (m.innerText || m.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+    if (!mt || modalSeenTxt.has(mt)) continue;
+    modalSeenTxt.add(mt);
+    modalTextParts.push(mt);
+  }
+  const modalText = modalTextParts.join('\n---\n').slice(0, 1800);
+
   const src = document.querySelector('main, article, [role="main"]') || document.body;
-  const excerpt = src
+  const baseExcerpt = src
     ? (src.innerText || src.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4500)
     : '';
+  const excerpt = modalText ? (`[МОДАЛЬНОЕ ОКНО]\n${modalText}\n\n${baseExcerpt}`).slice(0, 4500) : baseExcerpt;
+
+  const video = (() => {
+    const vid = document.querySelector?.('video') || null;
+    const ytId = /(?:^|\.)youtube\.com$/i.test(location.hostname)
+      ? (/^\/watch/.test(location.pathname)
+          ? (new URLSearchParams(location.search).get('v') || '')
+          : ((location.pathname.match(/^\/(?:shorts|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/) || [])[1] || ''))
+      : '';
+    if (!vid && !ytId) return null;
+    return {
+      platform: ytId ? 'youtube' : 'html5',
+      videoId: ytId || '',
+      duration: vid && Number.isFinite(vid.duration) && vid.duration > 0 ? Math.round(vid.duration) : 0,
+      currentTime: vid && Number.isFinite(vid.currentTime) && vid.currentTime >= 0 ? Math.round(vid.currentTime) : 0,
+    };
+  })();
 
   return {
     url: location.href,
@@ -1011,6 +1123,9 @@ function domSnapshotFn(goal) {
     scrollY: Math.round(sy),
     scrollHeight: Math.round(document.documentElement.scrollHeight || 0),
     viewportHeight: Math.round(vh),
+    hasModal: modalRoots.length > 0,
+    modalText,
+    video,
     excerpt,
     elements,
   };
@@ -1295,14 +1410,32 @@ function execPageActionFn(act) {
     return { ok: true, scrollY: Math.round(window.scrollY || 0) };
   }
 
-  const target = document.querySelector(`[data-glint-id="${Number(act.id)}"]`);
+  const findByGlintId = id => {
+    const sel = `[data-glint-id="${Number(id)}"]`;
+    const direct = document.querySelector(sel);
+    if (direct) return direct;
+    const walk = (root, depth) => {
+      if (!root || depth > 5 || typeof root.querySelectorAll !== 'function') return null;
+      for (const el of root.querySelectorAll('*')) {
+        if (!el?.shadowRoot || el.id === SPOT_ID || el.id === CURSOR_ID) continue;
+        const found = el.shadowRoot.querySelector(sel);
+        if (found) return found;
+        const deeper = walk(el.shadowRoot, depth + 1);
+        if (deeper) return deeper;
+      }
+      return null;
+    };
+    return walk(document, 0);
+  };
+
+  const target = findByGlintId(act.id);
   if (!target) return { ok: false, error: 'Элемент не найден на странице.' };
   const allowSpot = act?.showHighlight !== false;
   target.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
   if (kind === 'highlight') {
     const multiNodes = Array.isArray(act.ids) && act.ids.length > 1
-      ? act.ids.map(n => document.querySelector(`[data-glint-id="${Number(n)}"]`)).filter(Boolean)
+      ? act.ids.map(n => findByGlintId(n)).filter(Boolean)
       : [];
     if (allowSpot) showSectionSpotlight(multiNodes.length > 1 ? multiNodes : target, act.label || 'Здесь', 9000);
     return { ok: true, text: (target.innerText || target.textContent || '').trim().slice(0, 80) };
@@ -1358,8 +1491,14 @@ function execPageActionFn(act) {
         if (setter) setter.call(target, val);
         else target.value = val;
       }
-      target.dispatchEvent(new Event('input', { bubbles: true }));
+      const inputEv = typeof InputEvent === 'function'
+        ? new InputEvent('input', { bubbles: true, inputType: 'insertText', data: val })
+        : new Event('input', { bubbles: true });
+      target.dispatchEvent(inputEv);
       target.dispatchEvent(new Event('change', { bubbles: true }));
+      if (!act.submit && typeof KeyboardEvent === 'function') {
+        target.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+      }
       if (act.submit) {
         for (const evType of ['keydown', 'keypress', 'keyup']) {
           target.dispatchEvent(new KeyboardEvent(evType, {

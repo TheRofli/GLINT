@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote_plus, urlencode, urlparse, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote_plus, urlencode, urlparse, urlsplit, urlunsplit
 
 import requests
 
@@ -2402,25 +2402,143 @@ def _fmt_ts(sec):
     return f'{h}:{m:02d}:{ss:02d}' if h else f'{m:02d}:{ss:02d}'
 
 
-def _extract_yt_caption_url(html_text):
-    m = re.search(r'"captionTracks"\s*:\s*(\[.*?\])', str(html_text or ''), re.S)
-    if not m:
+def _extract_yt_video_id(url):
+    u = str(url or '').strip()
+    if not u:
         return ''
     try:
-        tracks = json.loads(m.group(1))
+        parsed = urlsplit(u)
+        host = (parsed.hostname or '').lower()
+        path = parsed.path or ''
+        if host.endswith('youtu.be'):
+            cand = path.strip('/').split('/')[0]
+            return cand if re.match(r'^[A-Za-z0-9_-]{11}$', cand) else ''
+        if 'youtube.com' in host:
+            if path.startswith('/watch'):
+                cand = (parse_qs(parsed.query).get('v') or [''])[0]
+                return cand if re.match(r'^[A-Za-z0-9_-]{11}$', cand) else ''
+            m = re.match(r'^/(?:shorts|live)/([A-Za-z0-9_-]{11})(?:/|$)', path)
+            if m:
+                return m.group(1)
     except Exception:
         return ''
+    return ''
+
+
+def _set_url_fmt(url, fmt='json3'):
+    u = str(url or '').strip()
+    if not u:
+        return ''
+    try:
+        parts = urlsplit(u)
+        q = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != 'fmt']
+        q.append(('fmt', fmt))
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+    except Exception:
+        return u
+
+
+def _parse_description_chapters(desc):
+    if not desc:
+        return []
+    chapters = []
+    seen = set()
+    for raw_line in str(desc).splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = re.match(r'^[\-\u2022\*]?\s*((?:\d{1,2}:)?\d{1,2}:\d{2})\s*(?:[\-—–:|•]\s*)?(.+)$', line)
+        if not m:
+            continue
+        ts = m.group(1).strip()
+        title = re.sub(r'\s+', ' ', m.group(2)).strip()[:90]
+        if not title or ts in seen:
+            continue
+        seen.add(ts)
+        chapters.append({'time': ts, 'title': title})
+        if len(chapters) >= 35:
+            break
+    return chapters
+
+
+def _pick_best_caption_url(tracks):
     if not isinstance(tracks, list) or not tracks:
         return ''
     best = None
     for lang in ('ru', 'en'):
-        best = next((t for t in tracks if isinstance(t, dict) and str(t.get('languageCode') or '').lower().startswith(lang) and t.get('baseUrl')), None)
+        best = next(
+            (t for t in tracks if isinstance(t, dict) and str(t.get('languageCode') or '').lower().startswith(lang) and t.get('baseUrl')),
+            None,
+        )
         if best:
             break
     if not best:
         best = next((t for t in tracks if isinstance(t, dict) and t.get('baseUrl')), None)
     url = str((best or {}).get('baseUrl') or '').replace('\\u0026', '&').strip()
     return url if url.startswith('https://www.youtube.com/api/timedtext') else ''
+
+
+def _extract_yt_caption_url(html_text):
+    src = str(html_text or '')
+    dec = json.JSONDecoder()
+    pos = 0
+    needle = '"captionTracks":['
+    while True:
+        idx = src.find(needle, pos)
+        if idx < 0:
+            return ''
+        arr_start = idx + len('"captionTracks":')
+        try:
+            tracks, _ = dec.raw_decode(src, arr_start)
+        except Exception:
+            pos = idx + len(needle)
+            continue
+        url = _pick_best_caption_url(tracks)
+        if url:
+            return url
+        pos = idx + len(needle)
+
+
+def _fetch_yt_innertube_player(video_id):
+    if not re.match(r'^[A-Za-z0-9_-]{11}$', str(video_id or '')):
+        return {}
+    try:
+        r = NET.post(
+            'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+            json={
+                'videoId': video_id,
+                'context': {
+                    'client': {
+                        'clientName': 'ANDROID',
+                        'clientVersion': '20.10.38',
+                        'hl': 'ru',
+                    }
+                },
+            },
+            headers={
+                'Content-Type': 'application/json',
+                'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14)',
+            },
+            timeout=(6, 12),
+        )
+        if r.status_code != 200:
+            return {}
+        data = r.json()
+    except (requests.RequestException, ValueError):
+        return {}
+    vd = data.get('videoDetails') if isinstance(data.get('videoDetails'), dict) else {}
+    tracks = (((data.get('captions') or {}).get('playerCaptionsTracklistRenderer') or {}).get('captionTracks')) or []
+    dur = 0
+    try:
+        dur = int(vd.get('lengthSeconds') or 0)
+    except (TypeError, ValueError):
+        dur = 0
+    return {
+        'caption_url': _pick_best_caption_url(tracks),
+        'description': str(vd.get('shortDescription') or '').strip(),
+        'duration': dur if dur > 0 else 0,
+        'title': str(vd.get('title') or '').strip(),
+    }
 
 
 def _parse_timedtext_json3(data, group_sec=30):
@@ -2460,12 +2578,21 @@ def _parse_timedtext_xml(xml_text, group_sec=30):
         return []
     cur_start = None
     cur_parts = []
-    for node in root.findall('.//text'):
+    # Support legacy <text start="sec"> and YouTube srv3/format="3" <p t="ms" d="ms">
+    nodes = root.findall('.//text')
+    is_srv3 = False
+    if not nodes:
+        nodes = root.findall('.//p')
+        is_srv3 = True
+    for node in nodes:
         txt = re.sub(r'\s+', ' ', html_lib.unescape(''.join(node.itertext()))).strip()
         if not txt:
             continue
         try:
-            sec = float(node.attrib.get('start') or 0)
+            if is_srv3:
+                sec = float(node.attrib.get('t') or 0) / 1000.0
+            else:
+                sec = float(node.attrib.get('start') or 0)
         except ValueError:
             sec = 0.0
         if cur_start is None:
@@ -2496,43 +2623,73 @@ def _sample_blocks(blocks, max_chars=9500):
     return '\n'.join(sampled)[:max_chars]
 
 
-def fetch_video_transcript_context(page_video):
+def _fetch_caption_blocks(cap_url):
+    u = str(cap_url or '').replace('\\u0026', '&').strip()
+    if not u.startswith('https://www.youtube.com/api/timedtext'):
+        return []
+    j3_url = _set_url_fmt(u, 'json3')
+    try:
+        rj = NET.get(j3_url, headers=BROWSER_HEADERS, timeout=(6, 12))
+        if rj.status_code == 200 and rj.text.lstrip().startswith('{'):
+            parsed = _parse_timedtext_json3(rj.json())
+            if parsed:
+                return parsed
+    except (requests.RequestException, ValueError):
+        pass
+    try:
+        rx = NET.get(u, headers=BROWSER_HEADERS, timeout=(6, 12))
+        if rx.status_code == 200 and rx.text.strip():
+            return _parse_timedtext_xml(rx.text)
+    except requests.RequestException:
+        pass
+    return []
+
+
+def fetch_video_transcript_context(page_video, page_url=''):
     """Fetch and format timestamped transcript & chapters for YouTube or HTML5 <video> pages."""
     if not isinstance(page_video, dict):
-        return ''
+        vid_from_url = _extract_yt_video_id(page_url)
+        if not vid_from_url:
+            return ''
+        page_video = {'platform': 'youtube', 'videoId': vid_from_url}
     platform = str(page_video.get('platform') or 'html5')
     duration = page_video.get('duration')
-    video_id = str(page_video.get('videoId') or '').strip()
-    chapters = page_video.get('chapters') if isinstance(page_video.get('chapters'), list) else []
+    video_id = str(page_video.get('videoId') or '').strip() or _extract_yt_video_id(page_url)
+    if video_id and platform == 'html5':
+        platform = 'youtube'
+    chapters = list(page_video.get('chapters')) if isinstance(page_video.get('chapters'), list) else []
     cues = str(page_video.get('cues') or '').strip()
-    cap_url = str(page_video.get('captionUrl') or '').replace('\\u0026', '&').strip()
-    if cap_url and not cap_url.startswith('https://www.youtube.com/api/timedtext'):
-        cap_url = ''
+    page_cap_url = str(page_video.get('captionUrl') or '').replace('\\u0026', '&').strip()
+    if page_cap_url and not page_cap_url.startswith('https://www.youtube.com/api/timedtext'):
+        page_cap_url = ''
 
     blocks = []
+    description = ''
     if platform == 'youtube':
-        if not cap_url and re.match(r'^[A-Za-z0-9_-]{11}$', video_id):
+        innertube = _fetch_yt_innertube_player(video_id) if re.match(r'^[A-Za-z0-9_-]{11}$', video_id) else {}
+        if not (isinstance(duration, (int, float)) and duration > 0) and innertube.get('duration'):
+            duration = innertube['duration']
+        description = str(innertube.get('description') or '').strip()
+        if not chapters and description:
+            chapters = _parse_description_chapters(description)
+
+        candidates = []
+        for cand in (innertube.get('caption_url') or '', page_cap_url):
+            if cand and cand not in candidates:
+                candidates.append(cand)
+        for cand in candidates:
+            blocks = _fetch_caption_blocks(cand)
+            if blocks:
+                break
+        if not blocks and re.match(r'^[A-Za-z0-9_-]{11}$', video_id):
             try:
                 rw = NET.get(f'https://www.youtube.com/watch?v={video_id}', headers=BROWSER_HEADERS, timeout=(6, 12))
                 if rw.status_code == 200:
-                    cap_url = _extract_yt_caption_url(rw.text)
+                    html_cap = _extract_yt_caption_url(rw.text)
+                    if html_cap and html_cap not in candidates:
+                        blocks = _fetch_caption_blocks(html_cap)
             except requests.RequestException:
                 pass
-        if cap_url:
-            j3_url = cap_url + ('&fmt=json3' if 'fmt=' not in cap_url else '')
-            try:
-                rj = NET.get(j3_url, headers=BROWSER_HEADERS, timeout=(6, 12))
-                if rj.status_code == 200 and rj.text.lstrip().startswith('{'):
-                    blocks = _parse_timedtext_json3(rj.json())
-            except (requests.RequestException, ValueError):
-                pass
-            if not blocks:
-                try:
-                    rx = NET.get(cap_url, headers=BROWSER_HEADERS, timeout=(6, 12))
-                    if rx.status_code == 200 and rx.text.strip():
-                        blocks = _parse_timedtext_xml(rx.text)
-                except requests.RequestException:
-                    pass
 
     lines = ['КОНТЕКСТ ВИДЕО:']
     if isinstance(duration, (int, float)) and duration > 0:
@@ -2552,11 +2709,15 @@ def fetch_video_transcript_context(page_video):
         lines.append('Транскрипт субтитров с таймкодами:\n' + _sample_blocks(blocks, 9500))
     elif cues:
         lines.append('Субтитры плеера:\n' + cues[:8500])
+    if description:
+        desc_limit = 900 if (blocks or cues) else 2400
+        lines.append('Описание видео:\n' + description[:desc_limit])
 
     if len(lines) == 1:
         return ''
     lines.append(
         '\nИНСТРУКЦИЯ ПО РАЗБОРУ ВИДЕО:\n'
+        'Опирайся на реальные тезисы из транскрипта, глав и описания выше. '
         'Структурируй ответ по разделам/главам и указывай кликабельные таймкоды строго в квадратных скобках '
         '(например [02:15] или [1:05:10]) — пользователь может нажать на них и сразу перемотать видео!'
     )
@@ -2584,7 +2745,7 @@ def handle_ask(msg):
     ask_msg = dict(msg)
     if isinstance(ask_msg.get('page_video'), dict):
         try:
-            video_sys = fetch_video_transcript_context(ask_msg['page_video'])
+            video_sys = fetch_video_transcript_context(ask_msg['page_video'], page_url=str(ask_msg.get('page_url') or ''))
             if video_sys:
                 prev_sys = str(ask_msg.get('system') or '').strip()
                 ask_msg['system'] = (prev_sys + '\n\n' + video_sys).strip()[:MAX_SYSTEM_CHARS]
@@ -3037,10 +3198,11 @@ def handle_agent_step(msg):
         except Exception as ex:
             log_diag('shopping_search_error', type(ex).__name__)
 
+    page = msg.get('page') if isinstance(msg.get('page'), dict) else {}
     video_ctx = ''
-    if isinstance(msg.get('page_video'), dict):
+    if isinstance(msg.get('page_video'), dict) or _extract_yt_video_id(page.get('url', '')):
         try:
-            video_ctx = fetch_video_transcript_context(msg['page_video'])
+            video_ctx = fetch_video_transcript_context(msg.get('page_video'), page_url=str(page.get('url') or ''))
         except Exception as ex:
             log_diag('video_transcript_error', type(ex).__name__)
 
@@ -3048,7 +3210,6 @@ def handle_agent_step(msg):
     if not goal:
         raise Problem('request')
 
-    page = msg.get('page') if isinstance(msg.get('page'), dict) else {}
     elements = page.get('elements') if isinstance(page.get('elements'), list) else []
     el_lines = []
     for item in elements[:80]:
@@ -3058,11 +3219,12 @@ def handle_agent_step(msg):
         tag = str(item.get('tag') or '')
         role = f' role={item["role"]}' if item.get('role') else ''
         itype = f' type={item["inputType"]}' if item.get('inputType') else ''
+        modal_tag = ' [MODAL]' if item.get('inModal') else ''
         text = str(item.get('text') or item.get('placeholder') or '').replace('\n', ' ').strip()[:90]
         href = f' -> {item["href"]}' if item.get('href') else ''
         vis = ' *' if item.get('inView') else ''
         pos = f' (y={item["y"]})' if isinstance(item.get('y'), (int, float)) else ''
-        el_lines.append(f'[{eid}] <{tag}{role}{itype}>{vis}{pos} "{text}"{href}')
+        el_lines.append(f'[{eid}] <{tag}{role}{itype}>{modal_tag}{vis}{pos} "{text}"{href}')
 
     steps_log = msg.get('steps_log') if isinstance(msg.get('steps_log'), list) else []
     hist_lines = [f'{i + 1}. {str(s)[:220]}' for i, s in enumerate(steps_log[-10:])]
@@ -3126,13 +3288,18 @@ def handle_agent_step(msg):
         user_parts.append(shopping_ctx)
     if video_ctx:
         user_parts.append(video_ctx)
+    if page.get('modalText'):
+        user_parts.append(
+            'ОТКРЫТОЕ МОДАЛЬНОЕ ОКНО (сейчас активно поверх страницы — работай с элементами [MODAL]!):\n'
+            + str(page['modalText'])[:1800]
+        )
     if el_lines:
         user_parts.append('ИНТЕРАКТИВНЫЕ ЭЛЕМЕНТЫ (* = видно сейчас, но можно выбирать любой id со всей страницы):\n' + '\n'.join(el_lines))
     if page.get('excerpt'):
         user_parts.append('ТЕКСТ СТРАНИЦЫ:\n' + str(page.get('excerpt'))[:4500])
 
     COMPLEX_GOAL_RE = re.compile(
-        r'самый деш|дешевл|поменяй|измени|настрой|выбери|отсортир|фильтр|регион|город|сравни|заполни|купи|закажи|cheapest|change|region|city|sort|filter',
+        r'самый деш|дешевл|поменяй|измени|настрой|выбери|отсортир|фильтр|регион|город|сравни|заполни|купи|закажи|видео|ролик|перескаж|разбери|думаешь|cheapest|change|region|city|sort|filter|video|summary|transcript',
         re.I,
     )
     BAILOUT_RE = re.compile(
@@ -3180,25 +3347,32 @@ def handle_agent_step(msg):
     )
     plan = validate_agent_plan(_extract_json_obj(raw_text), fallback_text=raw_text)
 
+    has_modal = bool(page.get('hasModal'))
     if (
-        used_fast
+        (used_fast or has_modal)
         and plan.get('action') == 'done'
         and BAILOUT_RE.search(str(plan.get('answer') or ''))
         and flagship_model
-        and flagship_model != chosen_model
+        and (has_modal or flagship_model != chosen_model)
     ):
-        retry_prompt = (
-            user_prompt
-            + '\n\nПОДСКАЗКА: предыдущая быстрая попытка сдалась без действий. '
-            'Внимательно изучи ВСЕ элементы (шапку сайта, выбор города/региона, хлебные крошки категорий, '
-            'сортировку, поиск, модальные окна) и выполни реальное действие вместо отказа.'
-        )
+        if has_modal:
+            retry_hint = (
+                '\n\nПОДСКАЗКА: сейчас поверх страницы ОТКРЫТО АКТИВНОЕ МОДАЛЬНОЕ ОКНО с элементами [MODAL]. '
+                'Не завершай работу и не отказывайся — введи нужный текст в поле [MODAL] (например «Найти город») '
+                'или кликни нужный пункт [MODAL] прямо внутри окна.'
+            )
+        else:
+            retry_hint = (
+                '\n\nПОДСКАЗКА: предыдущая быстрая попытка сдалась без действий. '
+                'Внимательно изучи ВСЕ элементы (шапку сайта, выбор города/региона, хлебные крошки категорий, '
+                'сортировку, поиск, модальные окна) и выполни реальное действие вместо отказа.'
+            )
         raw_retry = call_provider_text(
             provider,
             creds,
             flagship_model,
             system_prompt,
-            retry_prompt,
+            user_prompt + retry_hint,
             effort='medium',
             json_stop=True,
         )
