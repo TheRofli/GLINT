@@ -1,4 +1,4 @@
-"""Local native messaging host for OpenAI ChatGPT, Anthropic Claude, and Sber GigaChat.
+"""GLINT local native messaging host for ChatGPT, Claude, Gemini, and GigaChat.
 
 One request per port; never persists conversations on disk.
 All provider credentials are encrypted in Windows DPAPI inside %LOCALAPPDATA%\\SearchGPTPanel\\account.bin.

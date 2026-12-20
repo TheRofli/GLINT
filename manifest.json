@@ -4,19 +4,19 @@
   "version": "1.0.0",
   "description": "Боковая AI-панель (ChatGPT, Claude, Gemini, GigaChat) для любого сайта и поиска в Яндекс Браузере.",
   "background": {
-    "service_worker": "worker.js"
+    "service_worker": "src/background/worker.js"
   },
   "icons": {
-    "16": "icon16.png",
-    "48": "icon48.png",
-    "128": "icon128.png"
+    "16": "assets/icons/icon16.png",
+    "48": "assets/icons/icon48.png",
+    "128": "assets/icons/icon128.png"
   },
   "action": {
     "default_title": "GLINT — открыть панель (Alt+G)",
     "default_icon": {
-      "16": "icon16.png",
-      "48": "icon48.png",
-      "128": "icon128.png"
+      "16": "assets/icons/icon16.png",
+      "48": "assets/icons/icon48.png",
+      "128": "assets/icons/icon128.png"
     }
   },
   "commands": {
@@ -51,8 +51,8 @@
         "https://yandex.com.tr/search*"
       ],
       "js": [
-        "ui.js",
-        "search.js"
+        "src/ui/ui.js",
+        "src/content/search.js"
       ],
       "run_at": "document_end"
     }
@@ -60,7 +60,7 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "panel.html"
+        "src/ui/panel.html"
       ],
       "matches": [
         "https://*/*",
@@ -72,11 +72,10 @@
     "extension_pages": "default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'"
   },
   "host_permissions": [
-    "http://*/*",
-    "https://*/*"
+    "<all_urls>"
   ],
   "side_panel": {
-    "default_path": "panel.html"
+    "default_path": "src/ui/panel.html"
   },
   "permissions": [
     "nativeMessaging",

@@ -89,7 +89,7 @@ async function ensureAndSend(tabId, url, message) {
     try {
       await chrome.scripting.executeScript({
         target: { tabId },
-        files: ['ui.js', 'search.js'],
+        files: ['src/ui/ui.js', 'src/content/search.js'],
       });
       await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
     } catch {}
@@ -239,7 +239,25 @@ async function extractTabSnapshot(tab) {
     });
     if (result) return result;
   } catch {}
-  return { mode: 'page', term: '', engine: 'yandex', dark: true, results: [], pageContext: null };
+  let domain = '';
+  try { domain = new URL(tab.url).hostname.replace(/^www\./, ''); } catch {}
+  return {
+    mode: 'page',
+    term: '',
+    engine: 'yandex',
+    dark: true,
+    results: [],
+    pageContext: {
+      mode: 'page',
+      title: (tab.title || domain || 'Вкладка').slice(0, 180),
+      url: tab.url || '',
+      domain,
+      selection: '',
+      excerpt: '',
+      links: [],
+      product: null,
+    },
+  };
 }
 
 async function getActiveBrowserTab() {
@@ -306,7 +324,7 @@ async function toggleDockWindow(sourceTab) {
     }
   } catch {}
   const opts = {
-    url: chrome.runtime.getURL('panel.html#window'),
+    url: chrome.runtime.getURL('src/ui/panel.html#window'),
     type: 'popup',
     width,
     height,
@@ -371,8 +389,15 @@ async function handlePanelUtilityMessage(port, msg) {
         port.postMessage({ type: 'screenshotError', reason: 'Открой обычный сайт, чтобы сделать скриншот.' });
         return true;
       }
-      const dataUrl = await chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 82 });
-      port.postMessage({ type: 'screenshotCaptured', dataUrl });
+      let dataUrl = '';
+      for (const [wid, opt] of [[winId, { format: 'jpeg', quality: 82 }], [null, { format: 'jpeg', quality: 82 }], [winId, { format: 'png' }]]) {
+        try {
+          dataUrl = await chrome.tabs.captureVisibleTab(wid, opt);
+          if (dataUrl) break;
+        } catch {}
+      }
+      if (dataUrl) port.postMessage({ type: 'screenshotCaptured', dataUrl });
+      else port.postMessage({ type: 'screenshotError', reason: 'Не удалось снять скриншот текущей вкладки.' });
     } catch {
       try { port.postMessage({ type: 'screenshotError', reason: 'Не удалось снять скриншот текущей вкладки.' }); } catch {}
     }
@@ -432,7 +457,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     message?.type === 'owner' &&
     sender.frameId > 0 &&
     sender.tab &&
-    sender.url?.split('#')[0] === chrome.runtime.getURL('panel.html')
+    sender.url?.split('#')[0] === chrome.runtime.getURL('src/ui/panel.html')
   ) {
     reply(sender.tab.id);
     return;
@@ -517,7 +542,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     (async () => {
       const tab = await chrome.tabs.get(message.tabId).catch(() => null);
       const snap = await extractTabSnapshot(tab);
-      reply({ ...snap, pinnedTabId: tab?.id || null });
+      reply({ ...snap, tabId: tab?.id || message.tabId, pinnedTabId: tab?.id || message.tabId });
     })().catch(() => reply(null));
     return true;
   }
@@ -525,14 +550,19 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     (async () => {
       const tab = await getActiveBrowserTab();
       if (!tab?.windowId || isRestrictedUrl(tab?.url)) return reply({ error: 'Открой обычный сайт, чтобы сделать скриншот.' });
-      let dataUrl;
-      try {
-        dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 82 });
-      } catch {
-        dataUrl = await chrome.tabs.captureVisibleTab(null, { format: 'jpeg', quality: 82 });
+      let dataUrl = '';
+      let lastErr = '';
+      for (const [wid, opt] of [[tab.windowId, { format: 'jpeg', quality: 82 }], [null, { format: 'jpeg', quality: 82 }], [tab.windowId, { format: 'png' }]]) {
+        try {
+          dataUrl = await chrome.tabs.captureVisibleTab(wid, opt);
+          if (dataUrl) break;
+        } catch (err) {
+          lastErr = err?.message || '';
+        }
       }
-      reply({ dataUrl });
-    })().catch(() => reply({ error: 'Не удалось снять скриншот текущей вкладки.' }));
+      if (dataUrl) reply({ dataUrl });
+      else reply({ error: lastErr || 'Не удалось снять скриншот текущей вкладки.' });
+    })().catch(err => reply({ error: err?.message || 'Не удалось снять скриншот текущей вкладки.' }));
     return true;
   }
 });

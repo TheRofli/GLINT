@@ -46,8 +46,6 @@ const mpModelList = $('#mpModelList');
 const mpProviderList = $('#mpProviderList');
 const effortPillsEl = $('#effortPills');
 const attachBar = $('#attachBar');
-const attachIconEl = $('#attachIcon');
-const attachTitleEl = $('#attachTitle');
 const imageStrip = $('#imageStrip');
 const tabPickerPopover = $('#tabPickerPopover');
 const tabPickerSearch = $('#tabPickerSearch');
@@ -122,7 +120,8 @@ let winDictateTimer = 0;
 let attachedImages = []; // max 4: { id, mime, data, dataUrl }
 let attachedFiles = [];  // max 3: { id, name, mime, data, text, sizeLabel }
 let cachedTabs = [];
-let pinnedTabId = null;
+let activeTabId = null;
+let extraTabs = []; // up to 5 additional pinned tabs alongside active page
 let unloading = false;
 let tabSyncTimer = 0;
 
@@ -138,7 +137,6 @@ $('#backBtn').append(searchIcon('back', 18));
 newChatTopBtn.append(searchIcon('plus', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
 $('#closeBtn').append(searchIcon('close', 17));
-$('#detachBtn').append(searchIcon('close', 14));
 $('#plusBtn').append(searchIcon('plus', 19));
 $('#voiceBtn').append(searchIcon('mic', 17));
 $('#scrollDownBtn').append(searchIcon('down', 14), document.createTextNode('Вниз'));
@@ -252,22 +250,77 @@ function renderGreetingAndSuggestions() {
   homeHero.hidden = history.length > 0 || !!draft || !!pending;
 }
 
+function tabIconForDomain(domain, isSearch = false) {
+  if (isSearch) return 'search';
+  const d = String(domain || '').toLowerCase();
+  if (d.includes('github.com')) return 'github';
+  if (d.includes('youtube.com') || d.includes('youtu.be')) return 'play';
+  return 'globe';
+}
+
 function updateAttachUi() {
   const hasSearch = panelMode === 'search' && !!searchTerm;
   const hasPage = panelMode === 'page' && !!(pageContext && (pageContext.title || pageContext.domain || pageContext.excerpt || pageContext.selection));
-  const show = attached && (hasSearch || hasPage);
-  attachBar.hidden = !show;
-  if (show) {
-    attachIconEl.replaceChildren(searchIcon(siteIconName(), 17));
-    if (hasSearch) attachTitleEl.textContent = searchTerm;
-    else if (pageContext.selection) attachTitleEl.textContent = `Выделение · ${pageContext.domain || pageContext.title}`;
-    else attachTitleEl.textContent = pageContext.title || pageContext.domain;
+  const showActive = attached && (hasSearch || hasPage);
+
+  attachBar.replaceChildren();
+  const chips = [];
+
+  if (showActive) {
+    const label = hasSearch
+      ? searchTerm
+      : (pageContext.selection ? `Выделение · ${pageContext.domain || pageContext.title}` : (pageContext.title || pageContext.domain));
+    chips.push({
+      icon: hasSearch ? 'search' : tabIconForDomain(pageContext?.domain),
+      title: label,
+      extra: false,
+      onRemove: () => { attached = false; updateAttachUi(); },
+    });
   }
-  $('#plusAttachLabel').textContent = show ? 'Обновить контекст страницы' : 'Прикрепить страницу';
+
+  for (const t of extraTabs) {
+    chips.push({
+      icon: tabIconForDomain(t.domain),
+      title: t.title || t.domain || 'Вкладка',
+      extra: true,
+      onRemove: () => {
+        extraTabs = extraTabs.filter(x => x.tabId !== t.tabId);
+        updateAttachUi();
+      },
+    });
+  }
+
+  attachBar.hidden = chips.length === 0;
+  if (chips.length > 0) {
+    attachBar.style.setProperty('--attach-cols', String(Math.min(chips.length, 4)));
+    for (const c of chips) {
+      const chip = el('div', 'attachChip' + (c.extra ? ' extra' : ''));
+      chip.title = c.title;
+      const ic = el('span', 'attachChipIcon');
+      ic.append(searchIcon(c.icon, 14));
+      const ttl = el('span', 'attachChipTitle', c.title);
+      const rm = el('button', 'attachChipClose m3-layer');
+      rm.type = 'button';
+      rm.title = 'Убрать вкладку';
+      rm.setAttribute('aria-label', 'Убрать вкладку');
+      rm.append(searchIcon('close', 12));
+      rm.addEventListener('click', e => {
+        e.stopPropagation();
+        c.onRemove();
+      });
+      chip.append(ic, ttl, rm);
+      attachBar.append(chip);
+    }
+  }
+
+  $('#plusAttachLabel').textContent = showActive ? 'Обновить контекст страницы' : 'Прикрепить страницу';
 }
 
 function buildSystemPrompt() {
-  if (!attached) return '';
+  const hasSearch = attached && panelMode === 'search' && pageResults.length > 0;
+  const hasPage = attached && panelMode === 'page' && !!pageContext;
+  if (!hasSearch && !hasPage && extraTabs.length === 0) return '';
+
   const formatRule = [
     'Оформление ответа (Markdown):',
     '- Отвечай по делу на русском языке, опираясь только на переданный контекст.',
@@ -275,23 +328,37 @@ function buildSystemPrompt() {
     '- Если перечисляешь или сравниваешь 3+ позиции (товары, цены, скидки, параметры, рейтинги) — оформляй их компактной Markdown-таблицей.',
     '- Когда уместно, добавляй кликабельные Markdown-ссылки [название](url) строго из переданных ссылок/URL.',
   ].join('\n');
-  if (panelMode === 'page' && pageContext) {
+
+  const sections = [];
+  const totalSources = (hasPage || hasSearch ? 1 : 0) + extraTabs.length;
+  const perTabExcerptLimit = Math.max(1200, Math.floor(7500 / Math.max(1, totalSources)));
+
+  if (hasPage) {
     const lines = [`Страница: «${pageContext.title || 'без названия'}» (${pageContext.url || ''}).`];
     if (pageContext.selection) lines.push('Выделенный фрагмент:\n' + pageContext.selection);
-    if (pageContext.excerpt) lines.push('Текст страницы:\n' + pageContext.excerpt);
+    if (pageContext.excerpt) lines.push('Текст страницы:\n' + pageContext.excerpt.slice(0, perTabExcerptLimit));
     if (Array.isArray(pageContext.links) && pageContext.links.length) {
-      lines.push('Ссылки со страницы:\n' + pageContext.links.slice(0, 20).map(l => `- ${l.text}: ${l.url}`).join('\n'));
+      lines.push('Ссылки со страницы:\n' + pageContext.links.slice(0, 16).map(l => `- ${l.text}: ${l.url}`).join('\n'));
     }
-    lines.push(formatRule);
-    return lines.join('\n\n');
-  }
-  if (panelMode === 'search' && pageResults.length) {
+    sections.push(lines.join('\n\n'));
+  } else if (hasSearch) {
     const lines = [`Запрос в ${searchEngine === 'google' ? 'Google' : 'Яндексе'}: «${searchTerm}».`];
     pageResults.forEach((r, i) => lines.push(`${i + 1}. ${r.title}${r.domain ? ` (${r.domain})` : ''}${r.url ? ` — ${r.url}` : ''}${r.snippet ? ' — ' + r.snippet : ''}`));
-    lines.push('', formatRule);
-    return lines.join('\n');
+    sections.push(lines.join('\n'));
   }
-  return '';
+
+  extraTabs.forEach((t, idx) => {
+    const lines = [`Дополнительная вкладка ${idx + 1}: «${t.title || t.domain || 'без названия'}» (${t.url || ''}).`];
+    if (t.selection) lines.push('Выделенный фрагмент:\n' + t.selection);
+    if (t.excerpt) lines.push('Текст страницы:\n' + t.excerpt.slice(0, perTabExcerptLimit));
+    if (Array.isArray(t.links) && t.links.length) {
+      lines.push('Ссылки:\n' + t.links.slice(0, 10).map(l => `- ${l.text}: ${l.url}`).join('\n'));
+    }
+    sections.push(lines.join('\n\n'));
+  });
+
+  sections.push(formatRule);
+  return sections.join('\n\n');
 }
 
 function closePopovers() {
@@ -926,23 +993,59 @@ function filterTabsPicker() {
     return;
   }
   for (const t of list) {
+    const isExtraAttached = extraTabs.some(x => x.tabId === t.id);
+    const isAttachedNow = t.active ? attached : isExtraAttached;
     const btn = el('button', 'menuItem m3-layer');
     btn.type = 'button';
     btn.setAttribute('role', 'menuitem');
     const ic = el('span', 'miIcon');
-    ic.append(searchIcon(t.active ? 'page' : 'globe', 15));
+    ic.append(searchIcon(t.active ? 'page' : tabIconForDomain(t.domain), 15));
     const txt = el('span', 'mpRowText');
     txt.append(el('span', 'tabPickTitle', t.title + (t.active ? ' (текущая)' : '')));
     if (t.domain) txt.append(el('span', 'tabPickSub', t.domain));
     btn.append(ic, txt);
+    if (isAttachedNow) btn.append(el('span', 'tabPickCheck', '✓'));
     btn.addEventListener('click', () => {
       closePopovers();
-      attached = true;
-      pinnedTabId = t.active ? null : t.id;
+      if (t.active) {
+        attached = true;
+        updateAttachUi();
+        fetchContextViaWorker(t.id);
+        return;
+      }
+      if (isExtraAttached) {
+        extraTabs = extraTabs.filter(x => x.tabId !== t.id);
+        updateAttachUi();
+        return;
+      }
+      if (extraTabs.length >= 5) {
+        notice('Достигнут лимит вкладок', 'Можно прикрепить до 5 дополнительных вкладок одновременно.');
+        return;
+      }
+      // Optimistically show split chip immediately, then hydrate page excerpt asynchronously
+      extraTabs.push({
+        tabId: t.id,
+        title: t.title || t.domain || 'Вкладка',
+        domain: t.domain || '',
+        url: t.url || '',
+        selection: '',
+        excerpt: '',
+        links: [],
+        product: null,
+      });
+      updateAttachUi();
       chrome.runtime.sendMessage({ type: 'glint-attach-tab', tabId: t.id }, res => {
-        void chrome.runtime.lastError;
-        if (!res) return;
-        applyContextMsg(res);
+        if (chrome.runtime.lastError || !res?.pageContext) return;
+        const target = extraTabs.find(x => x.tabId === t.id);
+        if (!target) return;
+        target.title = res.pageContext.title || target.title;
+        target.domain = res.pageContext.domain || target.domain;
+        target.url = res.pageContext.url || target.url;
+        target.selection = res.pageContext.selection || '';
+        target.excerpt = res.pageContext.excerpt || '';
+        target.links = Array.isArray(res.pageContext.links) ? res.pageContext.links : [];
+        target.product = res.pageContext.product || null;
+        updateAttachUi();
       });
     });
     tabPickerList.append(btn);
@@ -1497,15 +1600,7 @@ function run(op, data = {}) {
     } else {
       inputEl.hidden = false;
       composerWave.hidden = true;
-      const labels = {
-        login: 'Заверши вход в браузере…',
-        connect: 'Проверяю ключ…',
-        voice_config: 'Проверяю ключ…',
-        models: 'Обновляю модели…',
-        logout: 'Отключаю…',
-        ask: '',
-      };
-      setStatus(true, labels[op] !== undefined ? labels[op] : 'Работаю…');
+      setStatus(true, '');
       if (op === 'ask') scrollBottom();
     }
   }
@@ -1524,7 +1619,7 @@ function run(op, data = {}) {
     port.onMessage.addListener(msg => {
       if (wire !== port) return;
       if (msg.type === 'stage') {
-        setStatus(true, msg.text || '');
+        setStatus(true, '');
         return;
       }
       if (msg.type === 'cards' && draft?.cardsHost) {
@@ -1792,10 +1887,7 @@ async function init(msg) {
 
 function applyContextMsg(msg) {
   if (!msg) return;
-  if (pinnedTabId && msg.tabId && !msg.pinnedTabId && msg.tabId !== pinnedTabId) {
-    return; // Keep explicitly pinned tab until user detaches/refreshes.
-  }
-  if (msg.pinnedTabId) pinnedTabId = msg.pinnedTabId;
+  if (Number.isInteger(msg.tabId)) activeTabId = msg.tabId;
   if (typeof msg.dark === 'boolean') systemDark = msg.dark;
   if (msg.mode) panelMode = msg.mode;
   if (typeof msg.term === 'string') searchTerm = msg.term;
@@ -1835,7 +1927,6 @@ async function connectToHost() {
       applyContextMsg(msg);
     } else if (msg.type === 'runSearch' && msg.term) {
       setView('chat');
-      pinnedTabId = null;
       attached = true;
       panelMode = 'search';
       searchTerm = msg.term;
@@ -1905,10 +1996,10 @@ async function connectToHost() {
     if (msg?.type === 'glint-close-sidepanel' && hostKind === 'sidepanel') window.close();
   });
   chrome.tabs?.onActivated?.addListener(({ tabId }) => {
-    if (!pinnedTabId) fetchContextViaWorker(tabId);
+    fetchContextViaWorker(tabId);
   });
   chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
-    if (!tab?.active || pinnedTabId) return;
+    if (!tab?.active) return;
     if (changeInfo.status === 'complete' || changeInfo.url || changeInfo.title) {
       if (tabSyncTimer) clearTimeout(tabSyncTimer);
       tabSyncTimer = setTimeout(() => { tabSyncTimer = 0; fetchContextViaWorker(tabId); }, 220);
@@ -1963,8 +2054,26 @@ fileInput.addEventListener('change', () => {
   if (fileInput.files?.length) addMixedFiles([...fileInput.files]);
   fileInput.value = '';
 });
-$('#plusScreenshot').addEventListener('click', () => {
+$('#plusScreenshot').addEventListener('click', async () => {
   closePopovers();
+  // In standalone sidePanel/window mode, capture directly from the extension page first
+  if (hostKind !== 'overlay' && chrome.tabs?.captureVisibleTab) {
+    let activeWinId = null;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (tab?.windowId) activeWinId = tab.windowId;
+    } catch {}
+    for (const [wid, opt] of [[activeWinId, { format: 'jpeg', quality: 82 }], [null, { format: 'jpeg', quality: 82 }], [activeWinId, { format: 'png' }]]) {
+      if (wid === null && opt.format === 'png') continue;
+      try {
+        const dataUrl = await chrome.tabs.captureVisibleTab(wid, opt);
+        if (dataUrl) {
+          addImages([dataUrl]);
+          return;
+        }
+      } catch {}
+    }
+  }
   chrome.runtime.sendMessage({ type: 'glint-capture-screenshot' }, res => {
     const err = chrome.runtime.lastError;
     if (!err && res?.dataUrl) addImages([res.dataUrl]);
@@ -2014,14 +2123,12 @@ $('#plusCheaper').addEventListener('click', () => {
 });
 $('#plusAttach').addEventListener('click', () => {
   closePopovers();
-  pinnedTabId = null;
   attached = true;
   if (hostKind === 'overlay') { try { source?.postMessage({ type: 'getContext' }); } catch {} }
   else fetchContextViaWorker();
   updateAttachUi();
 });
 $('#plusSettings').addEventListener('click', () => setView('settings'));
-$('#detachBtn').addEventListener('click', () => { attached = false; pinnedTabId = null; updateAttachUi(); });
 
 inputEl.addEventListener('paste', e => {
   const items = [...(e.clipboardData?.items || [])];

@@ -32,7 +32,7 @@ try {
 } finally {
     Remove-Item -LiteralPath $defines
 }
-$manifest = [ordered]@{name=$name; description='Search with GPT'; path=$exe; type='stdio'; allowed_origins=@($origin)}
+$manifest = [ordered]@{name=$name; description='GLINT AI Side Panel'; path=$exe; type='stdio'; allowed_origins=@($origin)}
 [IO.File]::WriteAllText($file, ($manifest | ConvertTo-Json), $utf8)
 if ($BuildOnly) {return}
 New-Item -Path $key -Force | Out-Null

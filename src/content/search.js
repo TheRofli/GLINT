@@ -467,7 +467,7 @@
     current = { host, key, term, mode, pageStyle, port: null, open: true, width };
 
     requestAnimationFrame(() => applyLayout(width, true));
-    frame.src = chrome.runtime.getURL('panel.html') + '#' + key;
+    frame.src = chrome.runtime.getURL('src/ui/panel.html') + '#' + key;
     root.append(frame);
   }
 
@@ -514,7 +514,7 @@
       port.name !== 'panel/' + current.key ||
       sender?.id !== chrome.runtime.id ||
       sender.frameId === 0 ||
-      sender.url?.split('#')[0] !== chrome.runtime.getURL('panel.html') ||
+      sender.url?.split('#')[0] !== chrome.runtime.getURL('src/ui/panel.html') ||
       !validSearch
     ) {
       return port.disconnect();
