@@ -599,7 +599,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         let opened = 0;
         for (let i = 0; i < validUrls.length; i++) {
           try {
-            await chrome.tabs.create({ url: validUrls[i], windowId: tab.windowId, index: tab.index + 1 + i, active: false });
+            await chrome.tabs.create({
+              url: validUrls[i],
+              windowId: tab.windowId,
+              index: tab.index + 1 + i,
+              active: act.background ? false : i === 0,
+            });
             opened++;
           } catch {}
         }

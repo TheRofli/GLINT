@@ -1585,14 +1585,19 @@ def detect_product_info(page_product):
 
 def _extract_json_obj(text):
     s = str(text or '').strip()
-    m = re.search(r'\{.*\}', s, re.S)
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
-    except Exception:
-        return None
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = s.find('{', pos)
+        if idx < 0:
+            return None
+        try:
+            obj, _end = decoder.raw_decode(s, idx)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+        pos = idx + 1
 
 
 def extract_shopping_plan_llm(base_info, excerpt, vault, active_provider, active_creds, active_model):
@@ -2414,7 +2419,7 @@ def handle_transcribe(msg):
 AGENT_ACTIONS = ('highlight', 'click', 'type', 'select', 'scroll', 'navigate', 'open_tabs', 'back', 'done')
 
 
-def call_provider_text(provider, creds, model, system_prompt, user_prompt, effort=''):
+def call_provider_text(provider, creds, model, system_prompt, user_prompt, effort='', json_stop=False):
     """Execute a single text call on any of the 4 configured providers (uses SSE for OpenAI SIWC)."""
     model_id = str(model or '').strip()
     if provider == 'openai':
@@ -2440,6 +2445,8 @@ def call_provider_text(provider, creds, model, system_prompt, user_prompt, effor
                     delta = event.get('delta', '')
                     if delta:
                         chunks.append(delta)
+                        if json_stop and '}' in delta and _extract_json_obj(''.join(chunks)) is not None:
+                            break
                 elif kind == 'response.completed':
                     if not chunks:
                         for item in response.get('output') or []:
@@ -2655,6 +2662,7 @@ def handle_agent_step(msg):
         system_prompt,
         '\n\n'.join(user_parts),
         effort=chosen_effort,
+        json_stop=True,
     )
     plan = validate_agent_plan(_extract_json_obj(raw_text), fallback_text=raw_text)
     emit('agent_action', plan=plan)

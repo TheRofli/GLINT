@@ -729,7 +729,48 @@ class ShoppingTests(unittest.TestCase):
             })
         self.assertEqual(mock_call.call_args.args[2], 'gpt-6-luna')
         self.assertEqual(mock_call.call_args.kwargs['effort'], 'low')
+        self.assertTrue(mock_call.call_args.kwargs.get('json_stop'))
         self.assertEqual(emitted[0][1]['plan']['action'], 'highlight')
+
+    def test_extract_json_obj_handles_duplicate_or_trailing_garbage(self):
+        dup_twitter = (
+            '{"action":"click","id":29,"label":"Открыть оригинал форка","risky":false,"done":true,'
+            '"answer":"Открыл оригинальный репозиторий форка: goryachev-maxim2003/GLINT."}\n'
+            '✉ETwitter{"action":"click","id":29,"label":"Открыть оригинал форка","risky":false,"done":true,'
+            '"answer":"Открыл оригинальный репозиторий форка: goryachev-maxim2003/GLINT."}'
+        )
+        obj1 = bridge._extract_json_obj(dup_twitter)
+        self.assertIsNotNone(obj1)
+        self.assertEqual(obj1['action'], 'click')
+        self.assertEqual(obj1['id'], 29)
+        self.assertTrue(obj1['done'])
+
+        trailing_tokens = (
+            '{"action":"highlight","id":1,"label":"Горячие клавиши","done":true,'
+            '"answer":"Покажу раздел «Горячие клавиши»."}‹|\n}\n"] [\n[1]\n}\n'
+            '{"action":"highlight","id":1,"label":"Горячие клавиши","done":true,'
+            '"answer":"Показываю раздел «Горячие клавиши»."}'
+        )
+        obj2 = bridge._extract_json_obj(trailing_tokens)
+        self.assertIsNotNone(obj2)
+        self.assertEqual(obj2['action'], 'highlight')
+        self.assertEqual(obj2['id'], 1)
+        self.assertEqual(obj2['answer'], 'Покажу раздел «Горячие клавиши».')
+
+        self.assertIsNone(bridge._extract_json_obj('plain text without json'))
+        self.assertIsNone(bridge._extract_json_obj('[1, 2, 3]'))
+
+    def test_call_provider_text_json_stop_breaks_early(self):
+        fake_resp = mock.MagicMock(status_code=200)
+        fake_resp.iter_lines.return_value = sse_lines([
+            {'type': 'response.output_text.delta', 'delta': '{"action":"click","id":29,"done":true,"answer":"ok"}'},
+            {'type': 'response.output_text.delta', 'delta': '\n✉ETwitter{"action":"click","id":29}'},
+            {'type': 'response.completed', 'response': {'status': 'completed'}},
+        ])
+        fake_resp.__enter__.return_value = fake_resp
+        with mock.patch.object(bridge.NET, 'post', return_value=fake_resp):
+            out = bridge.call_provider_text('openai', {'access_token': 'tok'}, 'gpt-6-luna', 'sys', 'usr', effort='low', json_stop=True)
+        self.assertEqual(out, '{"action":"click","id":29,"done":true,"answer":"ok"}')
 
 
 if __name__ == '__main__':

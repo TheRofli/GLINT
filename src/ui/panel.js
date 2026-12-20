@@ -4,7 +4,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 
 const HOST = 'local.search_gpt.panel';
 const PROVIDERS = ['openai', 'anthropic', 'gemini', 'gigachat'];
-const DISABLED_PROVIDERS = new Set(['anthropic', 'gemini']);
+const DISABLED_PROVIDERS = new Set(['anthropic', 'gemini', 'gigachat']);
 const PROVIDER_META = {
   openai: { label: 'ChatGPT', usageUrl: 'https://chatgpt.com/settings/usage', usageLabel: 'Лимиты ↗', connectHint: 'Вход через браузер (Sign in with ChatGPT OAuth). API-ключ не нужен.' },
   anthropic: { label: 'Claude', keyUrl: 'https://console.anthropic.com/settings/keys', usageUrl: 'https://console.anthropic.com/settings/billing', usageLabel: 'Биллинг ↗', placeholder: 'sk-ant-api03-...', connectHint: 'Открой Anthropic Console в браузере, создай ключ и вставь ниже.' },

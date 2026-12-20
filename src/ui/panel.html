@@ -227,34 +227,34 @@
           </div>
         </div>
 
-        <div class="providerCard" data-card="gigachat">
+        <div class="providerCard disabledCard" data-card="gigachat">
           <div class="cardTop">
             <div class="cardTitle"><span class="cardIcon"></span><strong>GigaChat</strong></div>
-            <span class="statePill" id="state-gigachat">Не подключён</span>
+            <span class="statePill" id="state-gigachat">Скоро</span>
           </div>
-          <p class="cardHint" id="hint-gigachat">Authorization Key или <code>client_id:client_secret</code> из Сбер Studio.</p>
-          <div class="fieldStack" id="form-gigachat">
-            <select id="input-gigachat-scope" aria-label="Scope GigaChat">
+          <p class="cardHint" id="hint-gigachat">Скоро появится.</p>
+          <div class="fieldStack" id="form-gigachat" hidden>
+            <select id="input-gigachat-scope" aria-label="Scope GigaChat" disabled>
               <option value="GIGACHAT_API_PERS">GIGACHAT_API_PERS (личный)</option>
               <option value="GIGACHAT_API_B2B">GIGACHAT_API_B2B (бизнес)</option>
               <option value="GIGACHAT_API_CORP">GIGACHAT_API_CORP (корп.)</option>
             </select>
-            <input id="input-gigachat-key" type="password" autocomplete="off" spellcheck="false" placeholder="Authorization Key (Base64)" aria-label="Authorization Key GigaChat">
+            <input id="input-gigachat-key" type="password" autocomplete="off" spellcheck="false" placeholder="Authorization Key (Base64)" aria-label="Authorization Key GigaChat" disabled>
             <label class="switchRow">
               <span>Пропустить проверку сертификата НУЦ</span>
               <span class="m3-switch">
-                <input id="input-gigachat-insecure" type="checkbox">
+                <input id="input-gigachat-insecure" type="checkbox" disabled>
                 <span class="m3-track"><span class="m3-handle"></span></span>
               </span>
             </label>
             <div class="cardActions">
-              <button id="btn-gigachat-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+              <button id="btn-gigachat-connect" class="primaryBtn m3-layer" type="button" disabled>Подключить</button>
               <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Sber Studio ↗</a>
             </div>
           </div>
           <div class="cardActions" id="connected-gigachat" hidden>
             <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Кабинет ↗</a>
-            <button id="btn-gigachat-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+            <button id="btn-gigachat-logout" class="ghostBtn danger m3-layer" type="button" disabled>Отключить</button>
           </div>
         </div>
       </div>
