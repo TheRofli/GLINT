@@ -2526,6 +2526,21 @@ def validate_agent_plan(raw_obj, fallback_text=''):
             el_id = int(raw_id)
         except (TypeError, ValueError):
             el_id = 0
+        if action == 'highlight' and isinstance(raw_obj.get('ids'), list):
+            clean_ids = []
+            for x in raw_obj['ids']:
+                try:
+                    xi = int(x)
+                except (TypeError, ValueError):
+                    continue
+                if xi > 0 and xi not in clean_ids:
+                    clean_ids.append(xi)
+                if len(clean_ids) >= 6:
+                    break
+            if clean_ids:
+                plan['ids'] = clean_ids
+                if el_id <= 0:
+                    el_id = clean_ids[0]
         if el_id <= 0:
             return {'action': 'done', 'done': True, 'answer': plan['answer'] or 'Не удалось определить нужный элемент на странице.'}
         plan['id'] = el_id
@@ -2619,8 +2634,9 @@ def handle_agent_step(msg):
         'Если нужный заголовок или кнопка уже есть в списке, НЕ используй scroll — сразу вызывай highlight(id) или click(id), браузер сам плавно прокрутит прямо к элементу!\n'
         '- Для простых команд перехода (например: "открой оригинал форка", "перейди в Issues", "открой папку") возвращай click СРАЗУ с "done": true и коротким итогом в "answer" (ОДИН шаг вместо двух). '
         'Ставь "done": false только если нужно прочитать содержимое открывшейся страницы.\n'
+        '- После type с "submit": true следующий шаг автоматически получит уже загруженную страницу с результатами поиска — прочитай её, перечисли или подсвети найденные результаты и только потом завершай ответ.\n'
         'ДОСТУПНЫЕ ДЕЙСТВИЯ:\n'
-        '- {"action":"highlight","id":N,"label":"короткая подпись","done":true,"answer":"понятный ответ на русском"}\n'
+        '- {"action":"highlight","id":N,"label":"короткая подпись","done":true,"answer":"понятный ответ на русском"} (можно передать "ids":[N1,N2,...], чтобы обвести несколько элементов одним блоком)\n'
         '- {"action":"click","id":N,"label":"что нажимаем","risky":false,"done":true,"answer":"краткий итог (если больше не нужно читать новую страницу)"}\n'
         '- {"action":"type","id":N,"text":"текст","submit":false,"label":"что вводим","risky":true}\n'
         '- {"action":"select","id":N,"value":"вариант","label":"что выбираем","risky":true}\n'

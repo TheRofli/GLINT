@@ -635,13 +635,18 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         return reply({ ok: false, error: 'Неизвестное действие.' });
       }
 
+      const prevUrl = tab.url || '';
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id, frameIds: [0] },
         func: execPageActionFn,
         args: [act],
       });
-      if (kind === 'click' && result?.ok) {
-        await new Promise(r => setTimeout(r, 700));
+      if (result?.ok) {
+        if (kind === 'type' && act.submit) {
+          await waitForPostActionSettle(tab.id, prevUrl, 4500);
+        } else if (kind === 'click') {
+          await waitForPostActionSettle(tab.id, prevUrl, 2800);
+        }
       }
       reply(result || { ok: false, error: 'Действие не выполнилось.' });
     })().catch(err => reply({ ok: false, error: err?.message || 'Ошибка выполнения действия.' }));
@@ -664,6 +669,48 @@ function waitForTabComplete(tabId, timeoutMs = 4000) {
     };
     chrome.tabs.onUpdated.addListener(onUpd);
     const timer = setTimeout(finish, timeoutMs);
+  });
+}
+
+function waitForPostActionSettle(tabId, prevUrl, timeoutMs = 4500) {
+  return new Promise(resolve => {
+    let done = false;
+    let sawLoad = false;
+    let sawUrl = false;
+    let settleTimer = 0;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(hardTimer);
+      clearTimeout(idleTimer);
+      clearTimeout(settleTimer);
+      chrome.tabs.onUpdated.removeListener(onUpd);
+      resolve();
+    };
+    const scheduleSettle = ms => {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(finish, ms);
+    };
+    const onUpd = (id, info) => {
+      if (id !== tabId) return;
+      if (info.url && info.url !== prevUrl) {
+        sawUrl = true;
+        clearTimeout(idleTimer);
+        if (!sawLoad) scheduleSettle(1100);
+      }
+      if (info.status === 'loading') {
+        sawLoad = true;
+        clearTimeout(idleTimer);
+        clearTimeout(settleTimer);
+      } else if (sawLoad && info.status === 'complete') {
+        scheduleSettle(650);
+      }
+    };
+    chrome.tabs.onUpdated.addListener(onUpd);
+    const idleTimer = setTimeout(() => {
+      if (!sawLoad && !sawUrl) finish();
+    }, 900);
+    const hardTimer = setTimeout(finish, timeoutMs);
   });
 }
 
@@ -783,29 +830,24 @@ function execPageActionFn(act) {
     document.getElementById(CURSOR_ID)?.remove();
   };
 
-  const getSectionRect = el => {
-    const rects = [el.getBoundingClientRect()];
-    if (/^H[1-4]$/.test(el.tagName)) {
-      const parent = el.parentElement;
-      const anchor = parent && parent.classList && parent.classList.contains('markdown-heading') ? parent : el;
-      let cur = anchor.nextElementSibling;
-      let steps = 0;
-      const baseTop = rects[0].top;
-      while (cur && steps < 5) {
-        if (/^H[1-4]$/.test(cur.tagName) || (cur.classList && cur.classList.contains('markdown-heading'))) break;
-        if (['TABLE', 'P', 'UL', 'OL', 'PRE', 'DIV', 'BLOCKQUOTE', 'DL'].includes(cur.tagName)) {
-          const cr = cur.getBoundingClientRect();
-          if (cr.width > 16 && cr.height > 12) {
-            if (cr.bottom - baseTop > 520) break;
-            rects.push(cr);
-            steps++;
-            // Stop cleanly right after a table so we don't accidentally swallow unrelated blocks
-            if (cur.tagName === 'TABLE') break;
-          }
-        }
-        cur = cur.nextElementSibling;
-      }
-    }
+  const isHeadingTag = n => Boolean(n && /^H[1-6]$/.test(n.tagName));
+  const headingLvl = n => (isHeadingTag(n) ? Number(n.tagName[1]) : 99);
+  const isVisibleBlock = n => {
+    if (!n || n.nodeType !== 1) return false;
+    const r = n.getBoundingClientRect();
+    if (r.width < 12 || r.height < 8) return false;
+    const cs = getComputedStyle(n);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.05;
+  };
+  const isNextSectionHeading = (n, lvl) => {
+    if (isHeadingTag(n) && headingLvl(n) <= lvl) return true;
+    const h = n.querySelector?.('h1,h2,h3,h4,h5,h6');
+    if (!h || headingLvl(h) > lvl) return false;
+    const nt = (n.innerText || '').trim();
+    const ht = (h.innerText || '').trim();
+    return nt.length <= ht.length + 40;
+  };
+  const unionRects = rects => {
     const left = Math.min(...rects.map(r => r.left));
     const top = Math.min(...rects.map(r => r.top));
     const right = Math.max(...rects.map(r => r.right));
@@ -813,8 +855,68 @@ function execPageActionFn(act) {
     return { left, top, right, bottom, width: right - left, height: bottom - top };
   };
 
-  const showSectionSpotlight = (el, label, autoHideMs = 9000) => {
+  const getSectionRect = el => {
+    if (Array.isArray(el)) {
+      const alive = el.filter(n => n && n.isConnected);
+      if (!alive.length) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      const all = alive.map(n => getSectionRect(n));
+      return unionRects(all);
+    }
+    let rects = [el.getBoundingClientRect()];
+    if (isHeadingTag(el)) {
+      const lvl = headingLvl(el);
+      const baseTextLen = (el.innerText || '').trim().length;
+      let anchor = el;
+      for (let i = 0; i < 2; i++) {
+        const p = anchor.parentElement;
+        if (!p || ['BODY', 'HTML', 'MAIN', 'ARTICLE'].includes(p.tagName)) break;
+        if ((p.innerText || '').trim().length <= baseTextLen + 30) anchor = p;
+        else break;
+      }
+      rects = [anchor.getBoundingClientRect()];
+      const baseTop = rects[0].top;
+      let cur = anchor.nextElementSibling;
+      let steps = 0;
+      while (cur && steps < 6) {
+        if (!isVisibleBlock(cur)) {
+          cur = cur.nextElementSibling;
+          continue;
+        }
+        if (isNextSectionHeading(cur, lvl)) break;
+        const cr = cur.getBoundingClientRect();
+        if (cr.bottom - baseTop > 640) {
+          if (rects.length === 1 && cr.height <= 640) {
+            rects.push(cr);
+            steps++;
+          }
+          break;
+        }
+        rects.push(cr);
+        steps++;
+        if (cur.tagName === 'TABLE' || cur.querySelector?.('table')) break;
+        cur = cur.nextElementSibling;
+      }
+      // Card/container fallback when content is nested beside the heading wrapper
+      if (rects.length === 1) {
+        let p = anchor.parentElement;
+        for (let i = 0; i < 2; i++) {
+          if (!p || ['BODY', 'HTML', 'MAIN', 'ARTICLE'].includes(p.tagName)) break;
+          const pr = p.getBoundingClientRect();
+          const hCount = [...p.querySelectorAll('h1,h2,h3,h4,h5,h6')].filter(h => headingLvl(h) <= lvl).length;
+          if (pr.height >= rects[0].height + 24 && pr.height <= 640 && pr.width <= (window.innerWidth || 1280) * 0.94 && hCount <= 1) {
+            rects = [pr];
+            break;
+          }
+          p = p.parentElement;
+        }
+      }
+    }
+    return unionRects(rects);
+  };
+
+  const showSectionSpotlight = (elOrList, label, autoHideMs = 9000) => {
     removeOverlays();
+    const list = Array.isArray(elOrList) ? elOrList : [elOrList];
     const host = document.createElement('div');
     host.id = SPOT_ID;
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
@@ -857,8 +959,8 @@ function execPageActionFn(act) {
     document.documentElement.append(host);
 
     const place = () => {
-      if (!host.isConnected || !el.isConnected) return;
-      const r = getSectionRect(el);
+      if (!host.isConnected || !list.some(n => n && n.isConnected)) return;
+      const r = getSectionRect(list.length > 1 ? list : list[0]);
       const pad = 6;
       ring.style.left = Math.max(0, r.left - pad) + 'px';
       ring.style.top = Math.max(0, r.top - pad) + 'px';
@@ -996,7 +1098,10 @@ function execPageActionFn(act) {
   target.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
   if (kind === 'highlight') {
-    if (allowSpot) showSectionSpotlight(target, act.label || 'Здесь', 9000);
+    const multiNodes = Array.isArray(act.ids) && act.ids.length > 1
+      ? act.ids.map(n => document.querySelector(`[data-glint-id="${Number(n)}"]`)).filter(Boolean)
+      : [];
+    if (allowSpot) showSectionSpotlight(multiNodes.length > 1 ? multiNodes : target, act.label || 'Здесь', 9000);
     return { ok: true, text: (target.innerText || target.textContent || '').trim().slice(0, 80) };
   }
 
@@ -1041,9 +1146,20 @@ function execPageActionFn(act) {
       }
       target.dispatchEvent(new Event('input', { bubbles: true }));
       target.dispatchEvent(new Event('change', { bubbles: true }));
-      if (act.submit && target.form) {
-        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-        if (typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
+      if (act.submit) {
+        for (const evType of ['keydown', 'keypress', 'keyup']) {
+          target.dispatchEvent(new KeyboardEvent(evType, {
+            key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+          }));
+        }
+        if (target.form) {
+          if (typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
+          else if (typeof target.form.submit === 'function') target.form.submit();
+        } else {
+          const scope = target.closest('form, [role="search"], header, div');
+          const submitBtn = scope?.querySelector?.('button[type="submit"], button[aria-label*="Найти" i], button[aria-label*="Search" i]');
+          if (submitBtn) submitBtn.click();
+        }
       }
       return { ok: true, value: val.slice(0, 80) };
     } catch (e) {

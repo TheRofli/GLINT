@@ -651,6 +651,11 @@ class ShoppingTests(unittest.TestCase):
         bad_json = bridge.validate_agent_plan(None, fallback_text='fallback')
         self.assertEqual(bad_json, {'action': 'done', 'done': True, 'answer': 'fallback'})
 
+        multi_hl = bridge.validate_agent_plan({'action': 'highlight', 'ids': ['3', 7, 3, -1, 'bad', 9, 10, 11, 12], 'label': 'Блок', 'done': True})
+        self.assertEqual(multi_hl['action'], 'highlight')
+        self.assertEqual(multi_hl['id'], 3)
+        self.assertEqual(multi_hl['ids'], [3, 7, 9, 10, 11, 12])
+
     def test_handle_agent_step_emits_action(self):
         fake_vault = {
             'version': 2,

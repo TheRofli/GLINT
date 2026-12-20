@@ -92,6 +92,7 @@ let nextAskShopping = false;
 let agentMode = false;
 let agentHighlight = true;
 let agentFast = true;
+let agentAuto = true;
 let agentAborted = false;
 let lastAskedUrl = '';
 let systemDark = true;
@@ -1521,7 +1522,16 @@ function callNativeOnce(op, data) {
 
 function isRiskyAgentAction(plan, snapshot, allowedUrls) {
   if (!plan || !plan.action) return false;
-  if (plan.action === 'type' || plan.action === 'select' || plan.risky) return true;
+  if (agentAuto) return false;
+  if (plan.action === 'type') {
+    const elMeta = (snapshot?.elements || []).find(x => x.id === plan.id);
+    const searchMeta = `${elMeta?.placeholder || ''} ${elMeta?.text || ''} ${plan.label || ''}`;
+    if (!plan.risky && (elMeta?.inputType === 'search' || /поиск|найти|search/i.test(searchMeta))) {
+      return false;
+    }
+    return true;
+  }
+  if (plan.action === 'select' || plan.risky) return true;
   if (plan.action === 'click') {
     const elMeta = (snapshot?.elements || []).find(x => x.id === plan.id);
     const label = `${elMeta?.text || ''} ${plan.label || ''}`;
@@ -1541,10 +1551,70 @@ function isRiskyAgentAction(plan, snapshot, allowedUrls) {
   return false;
 }
 
-function askAgentConfirm(traceEl, summaryText) {
+function agentActionIcon(actionKind, state = 'active') {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  const addPath = d => {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  };
+  const kind = state === 'warn' ? 'warn' : actionKind;
+  if (kind === 'warn') {
+    addPath('M8 2.4 13.4 12.2a1 1 0 0 1-.88 1.48H3.48a1 1 0 0 1-.88-1.48L8 2.4Z');
+    addPath('M8 6.4v2.9');
+    addPath('M8 11.3h.01');
+  } else if (kind === 'click') {
+    addPath('M3.8 2.6 12.2 7.2 8.2 8.6 6.6 12.6 3.8 2.6Z');
+    addPath('M9.4 9.8 12.4 12.8');
+  } else if (kind === 'type' || kind === 'select') {
+    addPath('M3 12.5h10');
+    addPath('M4.5 9.8 10.6 3.7a1.1 1.1 0 0 1 1.56 1.56L6.06 11.36 4 11.9l.5-2.1Z');
+  } else if (kind === 'open_tabs') {
+    addPath('M6.8 4.2H4.2A1.4 1.4 0 0 0 2.8 5.6v6.2a1.4 1.4 0 0 0 1.4 1.4h6.2a1.4 1.4 0 0 0 1.4-1.4V9.2');
+    addPath('M8.8 2.8h4.4v4.4');
+    addPath('M13.1 2.9 7.5 8.5');
+  } else if (kind === 'navigate') {
+    addPath('M3.2 8h9.6');
+    addPath('M9.2 4.4 12.8 8l-3.6 3.6');
+  } else if (kind === 'back') {
+    addPath('M12.8 8H3.2');
+    addPath('M6.8 4.4 3.2 8l3.6 3.6');
+  } else if (kind === 'scroll') {
+    addPath('M8 3.2v9.6');
+    addPath('M4.6 9.4 8 12.8l3.4-3.4');
+  } else {
+    // highlight: focus corners + center spark
+    addPath('M2.6 5.6V4a1.4 1.4 0 0 1 1.4-1.4h1.6');
+    addPath('M10.4 2.6H12A1.4 1.4 0 0 1 13.4 4v1.6');
+    addPath('M13.4 10.4V12a1.4 1.4 0 0 1-1.4 1.4h-1.6');
+    addPath('M5.6 13.4H4A1.4 1.4 0 0 1 2.6 12v-1.6');
+    addPath('M8 5.8v4.4');
+    addPath('M5.8 8h4.4');
+  }
+  return svg;
+}
+
+function askAgentConfirm(traceEl, verb, detail) {
   return new Promise(resolve => {
     const card = el('div', 'agentConfirm');
-    card.append(el('div', 'agentConfirmText', summaryText));
+    const head = el('div', 'agentConfirmHead');
+    const iconBadge = el('span', 'agentStepIcon');
+    iconBadge.append(agentActionIcon('warn', 'warn'));
+    head.append(iconBadge, el('span', 'agentConfirmTitle', 'Подтвердить действие'));
+    card.append(head);
+    const body = el('div', 'agentConfirmText');
+    body.append(el('span', 'agentConfirmVerb', verb));
+    if (detail) body.append(el('span', 'agentConfirmDetail', detail));
+    card.append(body);
     const acts = el('div', 'agentConfirmActions');
     let answered = false;
     const done = val => {
@@ -1553,32 +1623,59 @@ function askAgentConfirm(traceEl, summaryText) {
       card.remove();
       resolve(val);
     };
-    const okBtn = el('button', 'primaryBtn m3-layer', 'Разрешить');
+    const okBtn = el('button', 'agentConfirmBtn primary m3-layer', 'Разрешить');
     okBtn.type = 'button';
     okBtn.addEventListener('click', () => done(true));
-    const noBtn = el('button', 'ghostBtn m3-layer', 'Отмена');
+    const alwaysBtn = el('button', 'agentConfirmBtn tonal m3-layer', 'Всегда разрешать');
+    alwaysBtn.type = 'button';
+    alwaysBtn.addEventListener('click', () => {
+      agentAuto = true;
+      const pref = $('#pref-agent-auto');
+      if (pref) pref.checked = true;
+      chrome.storage.local.set({ agentAuto: true }).catch(() => {});
+      done(true);
+    });
+    const noBtn = el('button', 'agentConfirmBtn ghost m3-layer', 'Отмена');
     noBtn.type = 'button';
     noBtn.addEventListener('click', () => done(false));
-    acts.append(okBtn, noBtn);
+    acts.append(okBtn, alwaysBtn, noBtn);
     card.append(acts);
     traceEl.append(card);
     scrollBottom();
   });
 }
 
-function addAgentStepRow(traceEl, text, state = '') {
+function addAgentStepRow(traceEl, verb, detail, actionKind = 'highlight', state = 'active') {
   const row = el('div', 'agentStep' + (state ? ' ' + state : ''));
-  row.append(el('span', 'agentStepDot'), el('span', 'agentStepText', text));
+  row.dataset.action = actionKind;
+  const iconWrap = el('span', 'agentStepIcon');
+  iconWrap.append(agentActionIcon(actionKind, state));
+  row.append(iconWrap, el('span', 'agentStepVerb', verb));
+  if (detail) row.append(el('span', 'agentStepDetail', detail));
   traceEl.append(row);
   scrollBottom();
   return row;
 }
 
-function markAgentStepRow(row, text, state = 'done') {
+function markAgentStepRow(row, verb, detail, state = 'done') {
   if (!row) return;
+  const actionKind = row.dataset.action || 'highlight';
   row.className = 'agentStep ' + state;
-  const txt = row.querySelector('.agentStepText');
-  if (txt && text) txt.textContent = text;
+  const iconWrap = row.querySelector('.agentStepIcon');
+  if (iconWrap) iconWrap.replaceChildren(agentActionIcon(actionKind, state));
+  const verbEl = row.querySelector('.agentStepVerb');
+  if (verbEl && verb) verbEl.textContent = verb;
+  let detailEl = row.querySelector('.agentStepDetail');
+  if (detail) {
+    if (!detailEl) {
+      detailEl = el('span', 'agentStepDetail', detail);
+      row.append(detailEl);
+    } else {
+      detailEl.textContent = detail;
+    }
+  } else if (detailEl) {
+    detailEl.remove();
+  }
 }
 
 async function runAgentLoop() {
@@ -1615,7 +1712,9 @@ async function runAgentLoop() {
 
   const stepsLog = [];
   const allowedUrls = new Set();
-  const isShoppingGoal = /(?:найд[иё]|поищ|дешевл|выгодн|где купить|сравни цен|cheaper|best price)/i.test(goal);
+  const isShoppingGoal =
+    /(?:дешевл|выгодн|сравни цен|где купить|cheaper|best price)/i.test(goal) ||
+    (/(?:найд[иё]|поищ)/i.test(goal) && Boolean(pageContext?.product));
   let finalAnswer = '';
 
   try {
@@ -1676,33 +1775,35 @@ async function runAgentLoop() {
         break;
       }
 
-      const actionDesc = (() => {
-        if (plan.action === 'highlight') return `Подсветить: ${plan.label || 'элемент'}`;
-        if (plan.action === 'click') return `Нажать: ${plan.label || '#' + plan.id}`;
-        if (plan.action === 'type') return `Ввести «${(plan.text || '').slice(0, 40)}»${plan.submit ? ' и отправить' : ''}`;
-        if (plan.action === 'select') return `Выбрать «${plan.value || ''}»`;
-        if (plan.action === 'scroll') return `Прокрутить (${plan.direction || 'down'})`;
-        if (plan.action === 'open_tabs') return `Открыть ${plan.urls?.length || 0} вкл.`;
-        if (plan.action === 'navigate') return `Перейти: ${plan.url}`;
-        if (plan.action === 'back') return 'Назад';
-        return plan.label || plan.action;
+      const [actionVerb, actionDetail] = (() => {
+        if (plan.action === 'highlight') return ['Подсветка', plan.label || 'Элемент'];
+        if (plan.action === 'click') return ['Клик', plan.label || '#' + plan.id];
+        if (plan.action === 'type') return ['Ввод', `«${(plan.text || '').slice(0, 42)}»${plan.submit ? ' ↵' : ''}`];
+        if (plan.action === 'select') return ['Выбор', plan.value || ''];
+        if (plan.action === 'scroll') return ['Прокрутка', plan.direction === 'up' ? 'вверх' : (plan.direction === 'top' ? 'в начало' : (plan.direction === 'bottom' ? 'в конец' : 'вниз'))];
+        if (plan.action === 'open_tabs') return ['Вкладки', `${plan.urls?.length || 0} шт.`];
+        if (plan.action === 'navigate') return ['Переход', (() => { try { return new URL(plan.url).hostname.replace(/^www\./, ''); } catch { return plan.url || ''; } })()];
+        if (plan.action === 'back') return ['Назад', ''];
+        return [plan.label || plan.action, ''];
       })();
+      const actionDesc = actionDetail ? `${actionVerb}: ${actionDetail}` : actionVerb;
 
       let stepRow = null;
       if (isRiskyAgentAction(plan, snap, allowedUrls)) {
-        stepRow = addAgentStepRow(traceEl, `Жду подтверждения: ${actionDesc}`, 'warn');
+        stepRow = addAgentStepRow(traceEl, 'Ожидает', actionDetail || actionVerb, plan.action, 'warn');
         setStatus(false);
-        const approved = await askAgentConfirm(traceEl, `Агент хочет выполнить действие:\n${actionDesc}`);
+        const approved = await askAgentConfirm(traceEl, actionVerb, actionDetail);
         if (agentAborted) break;
         if (!approved) {
-          markAgentStepRow(stepRow, `Отменено: ${actionDesc}`, 'warn');
+          markAgentStepRow(stepRow, 'Отменено', actionDetail || actionVerb, 'warn');
           stepsLog.push(`Отклонено пользователем: ${actionDesc}`);
           finalAnswer = plan.answer || 'Действие отменено. Подскажи, как сделать иначе.';
           break;
         }
+        markAgentStepRow(stepRow, actionVerb, actionDetail, 'active');
         setStatus(true, '');
       } else {
-        stepRow = addAgentStepRow(traceEl, actionDesc, '');
+        stepRow = addAgentStepRow(traceEl, actionVerb, actionDetail, plan.action, 'active');
       }
 
       const execRes = await sendRuntimeAsync({
@@ -1711,10 +1812,10 @@ async function runAgentLoop() {
         action: { ...plan, showHighlight: agentHighlight },
       });
       if (execRes?.ok) {
-        markAgentStepRow(stepRow, actionDesc, 'done');
+        markAgentStepRow(stepRow, actionVerb, actionDetail, 'done');
         stepsLog.push(`Выполнено: ${actionDesc}` + (execRes.text ? ` («${execRes.text}»)` : ''));
       } else {
-        markAgentStepRow(stepRow, `Ошибка: ${execRes?.error || actionDesc}`, 'warn');
+        markAgentStepRow(stepRow, 'Ошибка', execRes?.error || actionDetail || actionVerb, 'warn');
         stepsLog.push(`Ошибка при «${actionDesc}»: ${execRes?.error || 'unknown'}`);
       }
 
@@ -1723,11 +1824,7 @@ async function runAgentLoop() {
         break;
       }
 
-      if (plan.action === 'click' || plan.action === 'navigate' || plan.action === 'back') {
-        await new Promise(r => setTimeout(r, 850));
-      } else {
-        await new Promise(r => setTimeout(r, 320));
-      }
+      await new Promise(r => setTimeout(r, 180));
     }
 
     if (!agentAborted) {
@@ -2147,11 +2244,12 @@ async function loadPrefs() {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
       'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast',
+      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast', 'agentAuto',
     ]);
     if (typeof p.agentMode === 'boolean') agentMode = p.agentMode;
     if (typeof p.agentHighlight === 'boolean') agentHighlight = p.agentHighlight;
     if (typeof p.agentFast === 'boolean') agentFast = p.agentFast;
+    if (typeof p.agentAuto === 'boolean') agentAuto = p.agentAuto;
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
     if (p.voiceCache && typeof p.voiceCache === 'object') {
       voiceState = { groq_connected: !!p.voiceCache.groq_connected, groq_hint: p.voiceCache.groq_hint || '' };
@@ -2193,6 +2291,7 @@ async function loadPrefs() {
   $('#pref-context').checked = attachByDefault;
   $('#pref-agent-highlight').checked = agentHighlight;
   $('#pref-agent-fast').checked = agentFast;
+  $('#pref-agent-auto').checked = agentAuto;
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
@@ -2562,6 +2661,7 @@ $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.chec
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 $('#pref-agent-highlight').addEventListener('change', e => { agentHighlight = !!e.target.checked; chrome.storage.local.set({ agentHighlight }).catch(() => {}); });
 $('#pref-agent-fast').addEventListener('change', e => { agentFast = !!e.target.checked; chrome.storage.local.set({ agentFast }).catch(() => {}); });
+$('#pref-agent-auto').addEventListener('change', e => { agentAuto = !!e.target.checked; chrome.storage.local.set({ agentAuto }).catch(() => {}); });
 
 voiceBtn.addEventListener('mousedown', e => e.preventDefault());
 voiceBtn.addEventListener('click', toggleVoice);
