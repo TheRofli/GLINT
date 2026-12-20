@@ -16,9 +16,17 @@
     return node;
   }
 
+  function parseTimestampSec(str) {
+    const parts = String(str || '').split(':').map(n => Number(n));
+    if (parts.some(n => !Number.isFinite(n) || n < 0)) return -1;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return -1;
+  }
+
   function parseInline(str) {
     const tokens = [];
-    const rx = /(`([^`\n]+)`|\[([^\]\n]{1,250})\]\(([^\s)]+)\)|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_)/g;
+    const rx = /(`([^`\n]+)`|\[([^\]\n]{1,250})\]\(([^\s)]+)\)|\[(\d{1,2}:\d{2}(?::\d{2})?)\](?!\()|\*\*\*([^*\n]+)\*\*\*|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_)/g;
     let pos = 0;
     for (const m of String(str || '').matchAll(rx)) {
       if (m.index > pos) tokens.push({ type: 'text', value: str.slice(pos, m.index) });
@@ -32,13 +40,17 @@
           tokens.push({ type: 'text', value: m[0] });
         }
       } else if (m[5] !== undefined) {
-        tokens.push({ type: 'bolditalic', value: m[5] });
+        const sec = parseTimestampSec(m[5]);
+        if (sec >= 0) tokens.push({ type: 'timestamp', label: m[5], seconds: sec });
+        else tokens.push({ type: 'text', value: m[0] });
       } else if (m[6] !== undefined) {
-        tokens.push({ type: 'bold', value: m[6] });
+        tokens.push({ type: 'bolditalic', value: m[6] });
       } else if (m[7] !== undefined) {
-        tokens.push({ type: 'strike', value: m[7] });
-      } else if (m[8] !== undefined || m[9] !== undefined) {
-        tokens.push({ type: 'italic', value: m[8] !== undefined ? m[8] : m[9] });
+        tokens.push({ type: 'bold', value: m[7] });
+      } else if (m[8] !== undefined) {
+        tokens.push({ type: 'strike', value: m[8] });
+      } else if (m[9] !== undefined || m[10] !== undefined) {
+        tokens.push({ type: 'italic', value: m[9] !== undefined ? m[9] : m[10] });
       }
       pos = m.index + m[0].length;
     }
@@ -63,6 +75,12 @@
           appendInline(doc, a, tok.label, true);
           parent.append(a);
         }
+      } else if (tok.type === 'timestamp') {
+        const btn = makeEl(doc, 'button', 'tsChip', '▶ ' + tok.label);
+        btn.type = 'button';
+        btn.setAttribute('data-seek', String(tok.seconds));
+        btn.title = 'Перемотать видео на ' + tok.label;
+        parent.append(btn);
       } else if (tok.type === 'bolditalic') {
         const s = makeEl(doc, 'strong');
         const e = makeEl(doc, 'em');

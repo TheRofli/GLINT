@@ -389,12 +389,14 @@ class Agent50Tests(unittest.TestCase):
             fake_mod = mock.MagicMock()
             with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
                  mock.patch.dict(sys.modules, {'onnx_asr': fake_mod}), \
+                 mock.patch.object(bridge, '_download_gigaam_v4_files') as mock_dl, \
                  mock.patch.object(bridge, '_load_gigaam_model', return_value=(mock.MagicMock(), 'gigaam-v4-e2e-rnnt')), \
                  mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
                  mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
                  mock.patch.object(bridge, 'save_vault') as mock_save, \
                  mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
                 bridge.handle_voice_config({'action': 'install_gigaam'})
+            mock_dl.assert_called_once()
             mock_save.assert_called_once()
             self.assertEqual(fake_vault['voice']['groq_api_key'], 'gsk_123')
             self.assertEqual(fake_vault['voice']['gigaam_model'], 'gigaam-v4-e2e-rnnt')
@@ -414,12 +416,14 @@ class Agent50Tests(unittest.TestCase):
             with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
                  mock.patch.dict(sys.modules, {'onnx_asr': None}), \
                  mock.patch.object(bridge.subprocess, 'Popen', return_value=fake_proc) as mock_popen, \
+                 mock.patch.object(bridge, '_download_gigaam_v4_files') as mock_dl, \
                  mock.patch.object(bridge, '_load_gigaam_model', return_value=(mock.MagicMock(), 'gigaam-v4-e2e-rnnt')), \
                  mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
                  mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
                  mock.patch.object(bridge, 'save_vault'), \
                  mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
                 bridge.handle_voice_config({'action': 'install_gigaam'})
+        mock_dl.assert_called_once()
         self.assertEqual(mock_popen.call_args.kwargs['stdin'], bridge.subprocess.DEVNULL)
         self.assertEqual(mock_popen.call_args.kwargs['stdout'], bridge.subprocess.PIPE)
         self.assertTrue(any(k == 'progress' and 6 <= kw.get('pct', 0) <= 34 for k, kw in emitted))
@@ -434,6 +438,54 @@ class Agent50Tests(unittest.TestCase):
         length = int.from_bytes(raw[:4], 'little')
         payload = json.loads(raw[4:4 + length].decode('utf-8'))
         self.assertEqual(payload, {'type': 'progress', 'pct': 42, 'text': 'ok'})
+
+    def test_47d_download_gigaam_streams_files_with_progress(self):
+        emitted = []
+        def fake_get(url, **_kw):
+            r = mock.MagicMock(status_code=200)
+            r.iter_content.return_value = [b'x' * 1024]
+            r.__enter__.return_value = r
+            return r
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = Path(tmp) / 'gigaam'
+            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
+                 mock.patch.object(bridge, 'GIGAAM_V4_FILES', (('config.json', 1024), ('vocab.txt', 1024))), \
+                 mock.patch.object(bridge.NET, 'get', side_effect=fake_get), \
+                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+                bridge._download_gigaam_v4_files()
+            self.assertEqual((gdir / 'config.json').stat().st_size, 1024)
+            self.assertEqual((gdir / 'vocab.txt').stat().st_size, 1024)
+        self.assertTrue(any(k == 'progress' and 'МБ/с' in kw.get('text', '') for k, kw in emitted))
+
+    def test_47e_video_transcript_json3_and_xml(self):
+        j3 = {'events': [
+            {'tStartMs': 0, 'segs': [{'utf8': 'Всем привет!'}]},
+            {'tStartMs': 35000, 'segs': [{'utf8': 'Сегодня обзор GTA 6.'}]},
+        ]}
+        fake_j3 = mock.MagicMock(status_code=200)
+        fake_j3.text = json.dumps(j3)
+        fake_j3.json.return_value = j3
+        with mock.patch.object(bridge.NET, 'get', return_value=fake_j3):
+            out = bridge.fetch_video_transcript_context({
+                'platform': 'youtube',
+                'videoId': 'abc12345678',
+                'duration': 2145,
+                'chapters': [{'time': '00:00', 'seconds': 0, 'title': 'Вступление'}],
+                'captionUrl': 'https://www.youtube.com/api/timedtext?v=abc12345678&lang=ru',
+            })
+        self.assertIn('35:45', out)
+        self.assertIn('[00:00] Вступление', out)
+        self.assertIn('[00:35] Сегодня обзор GTA 6.', out)
+        self.assertIn('кликабельные таймкоды', out)
+
+        xml_blocks = bridge._parse_timedtext_xml('<transcript><text start="12.4">Привет &amp; добро пожаловать</text><text start="50.0">Финал</text></transcript>')
+        self.assertEqual(xml_blocks, ['[00:12] Привет & добро пожаловать', '[00:50] Финал'])
+
+    def test_47f_prompt_forbids_done_without_open_and_mentions_sort(self):
+        _em, call = self._run_step(self._base_msg(goal='найди самый дешевый'), '{"action":"done","answer":"ok"}')
+        sys_p = call.call_args.args[3]
+        self.assertIn('ЗАПРЕЩЕНО возвращать "done"', sys_p)
+        self.assertIn('Подешевле', sys_p)
 
     def test_48_remove_gigaam_deletes_dir_and_keeps_groq(self):
         emitted = []

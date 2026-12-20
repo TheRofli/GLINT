@@ -209,10 +209,10 @@ function buildPageSuggestions() {
       ['Кратко о подборке на странице', 'Перескажи кратко, какие разделы и предложения сейчас видны на странице.'],
     ];
   }
-  if (d.includes('youtube.com') || d.includes('youtu.be')) {
+  if (d.includes('youtube.com') || d.includes('youtu.be') || pageContext?.video) {
     return [
-      ['О чём это видео?', 'По заголовку и описанию со страницы кратко расскажи, о чём это видео.'],
-      ['Главные выводы', 'Выдели ключевые темы из информации на странице.'],
+      ['Разбор с таймкодами', 'Сделай подробный структурированный разбор видео по главам с ключевыми моментами и кликабельными таймкодами [ММ:СС].'],
+      ['Главные выводы', 'Выдели 5–7 главных выводов из видео с привязкой к таймкодам [ММ:СС].'],
     ];
   }
   return [
@@ -1629,6 +1629,9 @@ function ask() {
   if (attached && panelMode === 'page' && pageContext?.url) lastAskedUrl = pageContext.url;
   const isShopping = nextAskShopping || (attached && panelMode === 'page' && /(?:найд[иё]|поищ|дешевл|выгодн|где купить|сравни цен|cheaper|best price)/i.test(pending));
   nextAskShopping = false;
+  if (attached && pageContext?.video) {
+    packet.page_video = pageContext.video;
+  }
   if (isShopping && pageContext) {
     packet.shopping = true;
     packet.page_product = {
@@ -1935,6 +1938,9 @@ async function runAgentLoop() {
         steps_log: stepsLog,
         chat_history: history.slice(-6).map(m => ({ role: m.role, content: String(m.content || '').slice(0, 260) })),
       };
+      if (step === 0 && attached && pageContext?.video) {
+        packet.page_video = pageContext.video;
+      }
       if (step === 0 && isShoppingGoal && pageContext) {
         packet.shopping = true;
         packet.page_product = {
@@ -3017,6 +3023,15 @@ sendBtn.addEventListener('click', submit);
 inputEl.addEventListener('input', () => { resizeInput(); syncControls(); });
 chatView.addEventListener('scroll', () => { scrollDownBtn.hidden = currentView !== 'chat' || isNearBottom(180); });
 scrollDownBtn.addEventListener('click', scrollBottom);
+threadEl.addEventListener('click', e => {
+  const btn = e.target.closest?.('.tsChip[data-seek]');
+  if (!btn) return;
+  const sec = Number(btn.dataset.seek);
+  if (!Number.isFinite(sec) || sec < 0) return;
+  btn.classList.add('seeked');
+  setTimeout(() => btn.classList.remove('seeked'), 320);
+  chrome.runtime.sendMessage({ type: 'glint-seek-video', seconds: sec }, () => { void chrome.runtime.lastError; });
+});
 
 document.addEventListener('click', e => {
   if (!e.target.closest('.popover, #menuBtn, #plusBtn, #modelPill, #connectHintBtn')) closePopovers();

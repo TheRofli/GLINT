@@ -211,6 +211,102 @@ function pageExtractorFn() {
     }
     return out;
   })();
+  const video = (() => {
+    const vid = document.querySelector?.('video') || null;
+    const isYT = /(?:^|\.)youtube\.com$/i.test(location.hostname) && location.pathname.startsWith('/watch');
+    if (!vid && !isYT) return null;
+    const duration = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? Math.round(vid.duration) : 0;
+    const currentTime = vid && Number.isFinite(vid.currentTime) && vid.currentTime >= 0 ? Math.round(vid.currentTime) : 0;
+    const videoId = isYT ? (new URLSearchParams(location.search).get('v') || '') : '';
+    const fmtSec = sec => {
+      const s = Math.max(0, Math.round(sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const ss = s % 60;
+      const pad = n => String(n).padStart(2, '0');
+      return h ? `${h}:${pad(m)}:${pad(ss)}` : `${pad(m)}:${pad(ss)}`;
+    };
+    const parseTs = t => {
+      const p = String(t || '').trim().split(':').map(Number);
+      if (p.some(x => !Number.isFinite(x) || x < 0)) return -1;
+      if (p.length === 2) return p[0] * 60 + p[1];
+      if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+      return -1;
+    };
+    const cueLines = [];
+    if (vid && vid.textTracks) {
+      for (const track of vid.textTracks) {
+        if (!track || !track.cues || !track.cues.length) continue;
+        for (const c of track.cues) {
+          const txt = String(c.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (txt) cueLines.push(`[${fmtSec(c.startTime || 0)}] ${txt}`);
+          if (cueLines.join('\n').length >= 8000) break;
+        }
+        if (cueLines.length) break;
+      }
+    }
+    const chapters = [];
+    const seenCh = new Set();
+    if (isYT) {
+      for (const item of document.querySelectorAll('ytd-macro-markers-list-item-renderer')) {
+        if (chapters.length >= 40) break;
+        const tEl = item.querySelector?.('#time');
+        const hEl = item.querySelector?.('h4, #details h4');
+        const time = (tEl?.textContent || '').trim();
+        const title = (hEl?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+        const seconds = parseTs(time);
+        if (seconds >= 0 && title && !seenCh.has(seconds)) {
+          seenCh.add(seconds);
+          chapters.push({ time, seconds, title });
+        }
+      }
+      if (!chapters.length) {
+        for (const a of document.querySelectorAll('a[href*="&t="], a[href*="?t="]')) {
+          if (chapters.length >= 40) break;
+          const time = (a.textContent || '').trim();
+          const seconds = parseTs(time);
+          if (seconds < 0 || seenCh.has(seconds)) continue;
+          const parentTxt = (a.parentElement?.innerText || a.parentElement?.textContent || '').replace(/\s+/g, ' ').trim();
+          const title = parentTxt.replace(time, '').replace(/^[\s—–-]+/, '').slice(0, 90);
+          if (title) {
+            seenCh.add(seconds);
+            chapters.push({ time, seconds, title });
+          }
+        }
+      }
+    }
+    let captionUrl = '';
+    if (isYT) {
+      for (const sc of document.querySelectorAll('script')) {
+        const txt = sc.textContent || '';
+        const idx = txt.indexOf('"captionTracks":[');
+        if (idx < 0) continue;
+        const m = /"captionTracks"\s*:\s*(\[.*?\])/.exec(txt.slice(idx));
+        if (!m) continue;
+        try {
+          const tracks = JSON.parse(m[1]);
+          const best =
+            tracks.find(t => String(t?.languageCode || '').toLowerCase().startsWith('ru') && t?.baseUrl) ||
+            tracks.find(t => String(t?.languageCode || '').toLowerCase().startsWith('en') && t?.baseUrl) ||
+            tracks.find(t => t?.baseUrl);
+          const u = String(best?.baseUrl || '').replace(/\\u0026/g, '&').trim();
+          if (u.startsWith('https://www.youtube.com/api/timedtext')) {
+            captionUrl = u;
+            break;
+          }
+        } catch {}
+      }
+    }
+    return {
+      platform: isYT ? 'youtube' : 'html5',
+      videoId,
+      duration,
+      currentTime,
+      chapters,
+      captionUrl,
+      cues: cueLines.join('\n').slice(0, 8000),
+    };
+  })();
   return {
     mode: 'page',
     term: '',
@@ -226,6 +322,7 @@ function pageExtractorFn() {
       excerpt,
       links,
       product,
+      video,
     },
   };
 }
@@ -648,10 +745,43 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
           await waitForPostActionSettle(tab.id, prevUrl, 4500, 1200);
         } else if (kind === 'click') {
           await waitForPostActionSettle(tab.id, prevUrl, 2800, 900);
+          if (result.href && /^https?:\/\//i.test(result.href) && result.href !== prevUrl) {
+            const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
+            if (afterTab && afterTab.url === prevUrl) {
+              const allTabs = await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []);
+              const prefix = result.href.slice(0, 40);
+              const openedElsewhere = allTabs.some(t => t.id !== tab.id && t.url && t.url.startsWith(prefix));
+              if (!openedElsewhere) {
+                await chrome.tabs.update(tab.id, { url: result.href });
+                await waitForTabComplete(tab.id, 3500);
+              }
+            }
+          }
         }
       }
       reply(result || { ok: false, error: 'Действие не выполнилось.' });
     })().catch(err => reply({ ok: false, error: err?.message || 'Ошибка выполнения действия.' }));
+    return true;
+  }
+  if (message?.type === 'glint-seek-video') {
+    (async () => {
+      const seconds = Number(message.seconds);
+      if (!Number.isFinite(seconds) || seconds < 0) return reply({ ok: false });
+      const tab = await getActiveBrowserTab();
+      if (!tab?.id || isRestrictedUrl(tab.url)) return reply({ ok: false });
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: sec => {
+          const v = document.querySelector('video');
+          if (!v) return { ok: false };
+          v.currentTime = sec;
+          if (typeof v.play === 'function') v.play().catch(() => {});
+          return { ok: true, currentTime: Math.round(v.currentTime || 0) };
+        },
+        args: [seconds],
+      });
+      reply(result || { ok: false });
+    })().catch(() => reply({ ok: false }));
     return true;
   }
 });
@@ -756,37 +886,59 @@ function domSnapshotFn(goal) {
   const vh = window.innerHeight || 800;
   const vw = window.innerWidth || 1280;
   const sy = window.scrollY || 0;
-  const selector = 'input, textarea, select, [role="searchbox"], [role="combobox"], [contenteditable="true"], a[href], button, [role="button"], [role="link"], [role="tab"], tr[role="row"], [role="listitem"], [role="option"], [role="menuitem"], [data-legacy-thread-id], summary, h1, h2, h3, h4';
+  const selector = 'input, textarea, select, [role="searchbox"], [role="combobox"], [contenteditable="true"], a[href], button, [role="button"], [role="link"], [role="tab"], tr[role="row"], tr.zA, [data-thread-id], [role="listitem"], [role="option"], [role="menuitem"], [data-legacy-thread-id], summary, h1, h2, h3, h4';
   const inputItems = [];
   const headingItems = [];
   const otherItems = [];
   const seen = new Set();
+  const PRICE_RE = /(\d[\d\s\xa0]{1,8}\s*(?:₽|руб\.?|AUD|\$|€))/i;
+  const SORT_RE = /популярн|подешевл|дешевл|сортиров|сначала деш|sort by|price.*low/i;
 
   for (const node of document.querySelectorAll(selector)) {
     if (seen.has(node) || isSensitive(node) || !isVisible(node)) continue;
     const r = node.getBoundingClientRect();
     const rawTag = node.tagName.toLowerCase();
     const role = String(node.getAttribute('role') || '').toLowerCase();
-    const isRow = (rawTag === 'tr' && role === 'row') || Boolean(node.getAttribute('data-legacy-thread-id'));
+    const isGmailRow = Boolean(node.classList?.contains?.('zA') || node.getAttribute('data-thread-id'));
+    const isRow = (rawTag === 'tr' && role === 'row') || Boolean(node.getAttribute('data-legacy-thread-id')) || isGmailRow;
     const tag = isRow ? 'row' : rawTag;
     const ariaLabel = String(node.getAttribute('aria-label') || '').trim();
-    const textLimit = isRow ? 110 : 100;
-    const text = (node.innerText || node.textContent || ariaLabel || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, textLimit);
+    const textLimit = isRow ? 115 : 100;
+    let text = (node.innerText || node.textContent || ariaLabel || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, textLimit);
     const placeholder = String(node.getAttribute('placeholder') || '').trim().slice(0, 60);
     const href = rawTag === 'a' && /^https?:\/\//i.test(node.href || '') ? node.href.slice(0, 220) : '';
     const isInput = ['input', 'textarea', 'select'].includes(rawTag) || ['searchbox', 'combobox'].includes(role) || node.getAttribute('contenteditable') === 'true';
     if (isRow && text.length < 4) continue;
     if (!text && !placeholder && !isInput) continue;
+    // Enrich product links with nearest card price when the <a> itself only holds the title
+    if (rawTag === 'a' && text && !PRICE_RE.test(text)) {
+      let p = node.parentElement;
+      for (let k = 0; k < 3 && p; k++) {
+        if (['ARTICLE', 'LI', 'DIV'].includes(p.tagName)) {
+          const pr = p.getBoundingClientRect();
+          if (pr.height >= 110 && pr.height <= 620) {
+            const pm = PRICE_RE.exec(p.innerText || p.textContent || '');
+            if (pm) {
+              text = `${text} — ${pm[1].replace(/\s+/g, ' ').trim()}`.slice(0, 130);
+              break;
+            }
+          }
+        }
+        p = p.parentElement;
+      }
+    }
     const inView = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
     const isHeading = /^h[1-4]$/.test(rawTag);
     const inputType = rawTag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '';
     const isSearchBox = isInput && (inputType === 'search' || role === 'searchbox' || /поиск|найти|search|искать/i.test(text + ' ' + placeholder + ' ' + ariaLabel));
+    const isSortControl = !isInput && SORT_RE.test(text + ' ' + ariaLabel);
     const isInteractive = isInput || isRow || ['a', 'button', 'summary'].includes(rawTag) || ['button', 'link', 'tab', 'listitem', 'option', 'menuitem'].includes(role);
     const kwScore = matchScore(text + ' ' + placeholder + ' ' + ariaLabel + ' ' + href);
     const score =
       kwScore +
       (isSearchBox ? 140 : 0) +
-      (isRow && kwScore > 0 ? 25 : 0) +
+      (isSortControl ? 70 : 0) +
+      (isRow && kwScore > 0 ? 80 : (isRow ? 20 : 0)) +
       (isHeading ? 15 : 0) +
       (inView ? 10 : 0) +
       (isInteractive ? 5 : 0) +
@@ -819,7 +971,7 @@ function domSnapshotFn(goal) {
 
   const src = document.querySelector('main, article, [role="main"]') || document.body;
   const excerpt = src
-    ? (src.innerText || src.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 3200)
+    ? (src.innerText || src.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4500)
     : '';
 
   return {

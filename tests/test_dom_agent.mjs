@@ -66,7 +66,8 @@ function makeEl(tag, opts = {}) {
 }
 
 function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, scripts = [], meta = null, imgs = [] }) {
-  const pathname = new URL(url).pathname;
+  const parsedUrl = new URL(url);
+  const pathname = parsedUrl.pathname;
   const doc = {
     title: 'Test Page',
     body: {
@@ -116,7 +117,7 @@ function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, sc
   return vm.createContext({
     document: doc,
     window: win,
-    location: { href: url, hostname: new URL(url).hostname, pathname },
+    location: { href: url, hostname: parsedUrl.hostname, pathname, search: parsedUrl.search },
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(20, 20, 25)' }),
     Event: class { constructor(type) { this.type = type; } },
     KeyboardEvent: class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } },
@@ -125,6 +126,7 @@ function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, sc
     setTimeout,
     clearTimeout,
     URL,
+    URLSearchParams,
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
   });
@@ -252,4 +254,46 @@ function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, sc
   assert.equal(blocked.ok, false, 'execPageActionFn must hard-block typing into password inputs');
 }
 
-console.log('PASS: all 5 DOM agent tests passed');
+// 6) Product card price enrichment + sort button priority
+{
+  const sortBtn = makeEl('button', { text: 'Популярные', rect: { left: 20, top: 80, width: 120, height: 34 } });
+  const link = makeEl('a', { href: 'https://market.yandex.ru/product/990', text: 'Samsung 990 EVO 2TB' });
+  const card = makeEl('article', { text: 'Samsung 990 EVO 2TB 31 372 ₽', rect: { left: 10, top: 140, width: 220, height: 320 } });
+  link.parentElement = card;
+  const ctx = makeSandbox({ url: 'https://market.yandex.ru/search?text=ssd', nodes: [sortBtn, link] });
+  vm.runInContext(domSnapshotSrc, ctx);
+  const snap = ctx.domSnapshotFn('найди самый дешевый SSD Samsung');
+  assert.ok(snap.elements.some(e => e.tag === 'button' && e.text === 'Популярные'), 'Sort button must be prioritized');
+  const enriched = snap.elements.find(e => e.tag === 'a');
+  assert.ok(enriched && enriched.text.includes('31 372 ₽'), `Expected price attached to product link, got: ${enriched?.text}`);
+}
+
+// 7) YouTube video chapters & captionUrl extraction
+{
+  const chTime = { textContent: '02:15' };
+  const chTitle = { textContent: 'Обзор физики' };
+  const chItem = { querySelector: sel => (sel === '#time' ? chTime : chTitle) };
+  const vid = { duration: 2145, currentTime: 10, textTracks: [] };
+  const ytScript = {
+    textContent: 'var x = {"captionTracks":[{"languageCode":"ru","baseUrl":"https://www.youtube.com/api/timedtext?v=abc12345678\\u0026lang=ru"}]};',
+  };
+  const ctx = makeSandbox({ url: 'https://www.youtube.com/watch?v=abc12345678', nodes: [] });
+  const origQS = ctx.document.querySelector;
+  const origQSA = ctx.document.querySelectorAll;
+  ctx.document.querySelector = sel => (sel === 'video' ? vid : origQS(sel));
+  ctx.document.querySelectorAll = sel => {
+    if (sel === 'ytd-macro-markers-list-item-renderer') return [chItem];
+    if (sel === 'script') return [ytScript];
+    return origQSA(sel);
+  };
+  vm.runInContext(pageExtractorSrc, ctx);
+  const out = ctx.pageExtractorFn();
+  assert.ok(out.pageContext.video, 'Video metadata must be extracted on YouTube');
+  assert.equal(out.pageContext.video.platform, 'youtube');
+  assert.equal(out.pageContext.video.duration, 2145);
+  assert.equal(out.pageContext.video.videoId, 'abc12345678');
+  assert.equal(out.pageContext.video.chapters[0].seconds, 135);
+  assert.equal(out.pageContext.video.captionUrl, 'https://www.youtube.com/api/timedtext?v=abc12345678&lang=ru');
+}
+
+console.log('PASS: all 7 DOM agent tests passed');

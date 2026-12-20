@@ -76,6 +76,14 @@ DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTP
 ACCOUNT = DIRECTORY / 'account.bin'
 GIGAAM_DIR = DIRECTORY / 'models' / 'gigaam'
 GIGAAM_CANDIDATES = ('gigaam-v4-e2e-rnnt', 'gigaam-v4-rnnt', 'gigaam-v4-onnx', 'gigaam-v3-e2e-rnnt', 'gigaam-v3-rnnt')
+GIGAAM_V4_REPO = 'istupakov/gigaam-v4-onnx'
+GIGAAM_V4_FILES = (
+    ('config.json', 259),
+    ('v4_rnnt_e2e_vocab.txt', 9982),
+    ('v4_rnnt_e2e_joint.int8.onnx', 704031),
+    ('v4_rnnt_e2e_decoder.int8.onnx', 2156674),
+    ('v4_rnnt_encoder.int8.onnx', 249687548),
+)
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
 NET.headers['User-Agent'] = 'GlintPanel/1.0'
@@ -1293,19 +1301,67 @@ def gigaam_status(vault=None):
     return installed, (saved_model if installed else '')
 
 
+def _download_gigaam_v4_files():
+    """Directly stream the 5 exact GigaAM-v4 RNN-T INT8 files from Hugging Face with real byte progress."""
+    GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
+    total_bytes = sum(sz for _, sz in GIGAAM_V4_FILES)
+    total_mb = total_bytes / (1024 * 1024)
+    done_bytes = 0
+    started = time.monotonic()
+    last_emit = 0.0
+    for fname, expected in GIGAAM_V4_FILES:
+        dest = GIGAAM_DIR / fname
+        if dest.exists():
+            try:
+                cur_sz = dest.stat().st_size
+                if cur_sz == expected or (expected < 100_000 and cur_sz >= int(expected * 0.8)):
+                    done_bytes += expected
+                    continue
+            except OSError:
+                pass
+        url = f'https://huggingface.co/{GIGAAM_V4_REPO}/resolve/main/{fname}'
+        part = GIGAAM_DIR / (fname + '.part')
+        try:
+            with NET.get(url, headers=BROWSER_HEADERS, stream=True, allow_redirects=True, timeout=(15, 120)) as r:
+                check(r)
+                with open(part, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=262144):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        done_bytes += len(chunk)
+                        now = time.monotonic()
+                        if now - last_emit >= 0.25:
+                            last_emit = now
+                            frac = min(1.0, done_bytes / max(1, total_bytes))
+                            pct = min(96, 36 + int(frac * 60))
+                            mb_done = done_bytes / (1024 * 1024)
+                            speed = mb_done / max(0.2, now - started)
+                            emit('progress', pct=pct, text=f'Скачиваю GigaAM-v4 RNN-T… {mb_done:.0f} / {total_mb:.0f} МБ ({speed:.1f} МБ/с)')
+            os.replace(part, dest)
+        except Exception:
+            try:
+                if part.exists():
+                    part.unlink()
+            except OSError:
+                pass
+            raise
+
+
 def _load_gigaam_model(model_id=None):
     GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
-    os.environ['HF_HUB_CACHE'] = str(GIGAAM_DIR)
-    os.environ['HUGGINGFACE_HUB_CACHE'] = str(GIGAAM_DIR)
     import onnx_asr
-    candidates = (model_id,) if model_id else GIGAAM_CANDIDATES
+    candidates = (model_id,) if model_id else ('gigaam-v4-e2e-rnnt', *GIGAAM_CANDIDATES)
     last_err = None
     for cand in candidates:
         if not cand:
             continue
         for use_int8 in (True, False):
             try:
-                model = onnx_asr.load_model(cand, quantization='int8') if use_int8 else onnx_asr.load_model(cand)
+                if use_int8:
+                    model = onnx_asr.load_model(cand, path=GIGAAM_DIR, quantization='int8')
+                else:
+                    model = onnx_asr.load_model(cand, path=GIGAAM_DIR)
                 return model, cand
             except (ValueError, TypeError, FileNotFoundError, RuntimeError) as ex:
                 last_err = ex
@@ -1492,31 +1548,16 @@ def handle_voice_config(msg):
                 raise Problem('voice_install') from None
         GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
         emit('progress', pct=36, text='Скачиваю GigaAM-v4 RNN-T (INT8)…')
-        stop_evt = threading.Event()
-
-        def _monitor_dl():
-            last_key = None
-            while not stop_evt.wait(0.25):
-                mb = _dir_bytes(GIGAAM_DIR) / (1024 * 1024)
-                pct = min(96, 36 + int((mb / 240.0) * 60))
-                key = (pct, int(mb))
-                if key != last_key and mb >= 1:
-                    last_key = key
-                    emit('progress', pct=pct, text=f'Скачиваю GigaAM-v4 RNN-T… {mb:.0f} МБ')
-
-        mon = threading.Thread(target=_monitor_dl, daemon=True)
-        mon.start()
         try:
-            _model, chosen_id = _load_gigaam_model()
+            _download_gigaam_v4_files()
+            emit('progress', pct=97, text='Проверяю модель…')
+            _model, chosen_id = _load_gigaam_model('gigaam-v4-e2e-rnnt')
             (GIGAAM_DIR / 'ready.json').write_text(json.dumps({'model': chosen_id}, ensure_ascii=False), encoding='utf-8')
         except Problem:
             raise
         except Exception as ex:
             log_diag('gigaam_download_error', type(ex).__name__)
             raise Problem('voice_install') from None
-        finally:
-            stop_evt.set()
-            mon.join(timeout=1.0)
         emit('progress', pct=100, text='Готово!')
         with locked():
             vault = load_vault()
@@ -2345,6 +2386,177 @@ def run_shopping_search(msg, vault, active_provider, active_creds):
     return cards_payload, '\n'.join(sys_lines)
 
 
+def _fmt_ts(sec):
+    try:
+        s = max(0, int(round(float(sec))))
+    except (TypeError, ValueError):
+        return '00:00'
+    h, rem = divmod(s, 3600)
+    m, ss = divmod(rem, 60)
+    return f'{h}:{m:02d}:{ss:02d}' if h else f'{m:02d}:{ss:02d}'
+
+
+def _extract_yt_caption_url(html_text):
+    m = re.search(r'"captionTracks"\s*:\s*(\[.*?\])', str(html_text or ''), re.S)
+    if not m:
+        return ''
+    try:
+        tracks = json.loads(m.group(1))
+    except Exception:
+        return ''
+    if not isinstance(tracks, list) or not tracks:
+        return ''
+    best = None
+    for lang in ('ru', 'en'):
+        best = next((t for t in tracks if isinstance(t, dict) and str(t.get('languageCode') or '').lower().startswith(lang) and t.get('baseUrl')), None)
+        if best:
+            break
+    if not best:
+        best = next((t for t in tracks if isinstance(t, dict) and t.get('baseUrl')), None)
+    url = str((best or {}).get('baseUrl') or '').replace('\\u0026', '&').strip()
+    return url if url.startswith('https://www.youtube.com/api/timedtext') else ''
+
+
+def _parse_timedtext_json3(data, group_sec=30):
+    events = data.get('events') if isinstance(data, dict) else None
+    if not isinstance(events, list):
+        return []
+    blocks = []
+    cur_start = None
+    cur_parts = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        segs = ev.get('segs')
+        if not isinstance(segs, list):
+            continue
+        txt = ''.join(str(s.get('utf8') or '') for s in segs if isinstance(s, dict)).replace('\n', ' ').strip()
+        if not txt:
+            continue
+        sec = float(ev.get('tStartMs') or 0) / 1000.0
+        if cur_start is None:
+            cur_start = sec
+        elif sec - cur_start >= group_sec and cur_parts:
+            blocks.append(f'[{_fmt_ts(cur_start)}] ' + ' '.join(cur_parts))
+            cur_start = sec
+            cur_parts = []
+        cur_parts.append(txt)
+    if cur_parts and cur_start is not None:
+        blocks.append(f'[{_fmt_ts(cur_start)}] ' + ' '.join(cur_parts))
+    return blocks
+
+
+def _parse_timedtext_xml(xml_text, group_sec=30):
+    blocks = []
+    try:
+        root = ET.fromstring(xml_text)
+    except Exception:
+        return []
+    cur_start = None
+    cur_parts = []
+    for node in root.findall('.//text'):
+        txt = re.sub(r'\s+', ' ', html_lib.unescape(''.join(node.itertext()))).strip()
+        if not txt:
+            continue
+        try:
+            sec = float(node.attrib.get('start') or 0)
+        except ValueError:
+            sec = 0.0
+        if cur_start is None:
+            cur_start = sec
+        elif sec - cur_start >= group_sec and cur_parts:
+            blocks.append(f'[{_fmt_ts(cur_start)}] ' + ' '.join(cur_parts))
+            cur_start = sec
+            cur_parts = []
+        cur_parts.append(txt)
+    if cur_parts and cur_start is not None:
+        blocks.append(f'[{_fmt_ts(cur_start)}] ' + ' '.join(cur_parts))
+    return blocks
+
+
+def _sample_blocks(blocks, max_chars=9500):
+    full = '\n'.join(blocks)
+    if len(full) <= max_chars or len(blocks) <= 2:
+        return full[:max_chars]
+    step = max(1, len(blocks) / max(1, int(max_chars / 180)))
+    sampled = []
+    idx = 0.0
+    total = 0
+    while int(idx) < len(blocks) and total < max_chars:
+        b = blocks[int(idx)]
+        sampled.append(b)
+        total += len(b) + 1
+        idx += step
+    return '\n'.join(sampled)[:max_chars]
+
+
+def fetch_video_transcript_context(page_video):
+    """Fetch and format timestamped transcript & chapters for YouTube or HTML5 <video> pages."""
+    if not isinstance(page_video, dict):
+        return ''
+    platform = str(page_video.get('platform') or 'html5')
+    duration = page_video.get('duration')
+    video_id = str(page_video.get('videoId') or '').strip()
+    chapters = page_video.get('chapters') if isinstance(page_video.get('chapters'), list) else []
+    cues = str(page_video.get('cues') or '').strip()
+    cap_url = str(page_video.get('captionUrl') or '').replace('\\u0026', '&').strip()
+    if cap_url and not cap_url.startswith('https://www.youtube.com/api/timedtext'):
+        cap_url = ''
+
+    blocks = []
+    if platform == 'youtube':
+        if not cap_url and re.match(r'^[A-Za-z0-9_-]{11}$', video_id):
+            try:
+                rw = NET.get(f'https://www.youtube.com/watch?v={video_id}', headers=BROWSER_HEADERS, timeout=(6, 12))
+                if rw.status_code == 200:
+                    cap_url = _extract_yt_caption_url(rw.text)
+            except requests.RequestException:
+                pass
+        if cap_url:
+            j3_url = cap_url + ('&fmt=json3' if 'fmt=' not in cap_url else '')
+            try:
+                rj = NET.get(j3_url, headers=BROWSER_HEADERS, timeout=(6, 12))
+                if rj.status_code == 200 and rj.text.lstrip().startswith('{'):
+                    blocks = _parse_timedtext_json3(rj.json())
+            except (requests.RequestException, ValueError):
+                pass
+            if not blocks:
+                try:
+                    rx = NET.get(cap_url, headers=BROWSER_HEADERS, timeout=(6, 12))
+                    if rx.status_code == 200 and rx.text.strip():
+                        blocks = _parse_timedtext_xml(rx.text)
+                except requests.RequestException:
+                    pass
+
+    lines = ['КОНТЕКСТ ВИДЕО:']
+    if isinstance(duration, (int, float)) and duration > 0:
+        lines.append(f'Длительность: {_fmt_ts(duration)}')
+    if chapters:
+        ch_lines = []
+        for ch in chapters[:30]:
+            if not isinstance(ch, dict):
+                continue
+            ts = str(ch.get('time') or '').strip() or _fmt_ts(ch.get('seconds') or 0)
+            ttl = str(ch.get('title') or '').strip()[:90]
+            if ttl:
+                ch_lines.append(f'- [{ts}] {ttl}')
+        if ch_lines:
+            lines.append('Главы / таймкоды со страницы:\n' + '\n'.join(ch_lines))
+    if blocks:
+        lines.append('Транскрипт субтитров с таймкодами:\n' + _sample_blocks(blocks, 9500))
+    elif cues:
+        lines.append('Субтитры плеера:\n' + cues[:8500])
+
+    if len(lines) == 1:
+        return ''
+    lines.append(
+        '\nИНСТРУКЦИЯ ПО РАЗБОРУ ВИДЕО:\n'
+        'Структурируй ответ по разделам/главам и указывай кликабельные таймкоды строго в квадратных скобках '
+        '(например [02:15] или [1:05:10]) — пользователь может нажать на них и сразу перемотать видео!'
+    )
+    return '\n\n'.join(lines)
+
+
 def handle_ask(msg):
     provider = normalize_provider(msg.get('provider'))
     started = time.monotonic()
@@ -2364,6 +2576,15 @@ def handle_ask(msg):
         vault_copy = dict(vault)
 
     ask_msg = dict(msg)
+    if isinstance(ask_msg.get('page_video'), dict):
+        try:
+            video_sys = fetch_video_transcript_context(ask_msg['page_video'])
+            if video_sys:
+                prev_sys = str(ask_msg.get('system') or '').strip()
+                ask_msg['system'] = (prev_sys + '\n\n' + video_sys).strip()[:MAX_SYSTEM_CHARS]
+        except Exception as ex:
+            log_diag('video_transcript_error', type(ex).__name__)
+
     if ask_msg.get('shopping') and isinstance(ask_msg.get('page_product'), dict):
         try:
             cards_payload, shopping_sys = run_shopping_search(ask_msg, vault_copy, provider, creds)
@@ -2810,6 +3031,13 @@ def handle_agent_step(msg):
         except Exception as ex:
             log_diag('shopping_search_error', type(ex).__name__)
 
+    video_ctx = ''
+    if isinstance(msg.get('page_video'), dict):
+        try:
+            video_ctx = fetch_video_transcript_context(msg['page_video'])
+        except Exception as ex:
+            log_diag('video_transcript_error', type(ex).__name__)
+
     goal = str(msg.get('goal') or '').strip()[:1500]
     if not goal:
         raise Problem('request')
@@ -2858,6 +3086,8 @@ def handle_agent_step(msg):
         '- Если пользователь просит найти товар/письмо/раздел/информацию, а на экране этого ещё нет, найди поле поиска (<input>, searchbox, «Найти товары», «Поиск в почте») и сразу вызови type с "submit": true. НИКОГДА не отвечай «на странице этого нет», пока не попробовал поиск!\n'
         '- Если на текущей странице нет подходящего поля поиска, а нужно найти что-то в интернете — открой поиск Яндекса или Google через open_tabs (например, https://ya.ru/search/?text=...).\n'
         '- Если пользователь просит найти конкретное письмо, сообщение, товар или документ, и нужная строка (<row>) или ссылка (<a>) уже появилась в результатах поиска — ОБЯЗАТЕЛЬНО нажми на неё (click), чтобы открыть, а не просто пересказывай сниппет из списка!\n'
+        '- ЗАПРЕЩЕНО возвращать "done" на странице списка писем (Gmail/Почта) или результатов поиска, если пользователь просил найти конкретное письмо, сообщение или товар и ты ещё НЕ открыл его кликом! Обязательно верни {"action":"click","id":N,"done":true,"answer":"..."} по нужной строке <row> или ссылке <a>.\n'
+        '- Если пользователь просит найти «самый дешёвый» товар в каталоге/маркетплейсе: проверь кнопку сортировки («Популярные», «Подешевле», «Сначала дешевле») и при наличии нажми её для сортировки по цене, сравни ВСЕ видимые цены в списке элементов и тексте страницы, выбери действительно самый дешёвый подходящий вариант и открой его (click).\n'
         '- Проверяй ВЫПОЛНЕННЫЕ ШАГИ. НИКОГДА не повторяй одинаковый type с тем же текстом второй раз подряд! Если поиск уже выполнен — выбери и открой подходящий результат (<row>/<a>) или ответь пользователю.\n'
         '- Для простых команд перехода (например: "открой оригинал форка", "перейди в Issues", "открой папку") возвращай click СРАЗУ с "done": true и коротким итогом в "answer" (ОДИН шаг вместо двух). '
         'Ставь "done": false только если нужно прочитать содержимое открывшейся страницы.\n'
@@ -2885,10 +3115,12 @@ def handle_agent_step(msg):
         user_parts.append('ВЫПОЛНЕННЫЕ ШАГИ:\n' + '\n'.join(hist_lines))
     if shopping_ctx:
         user_parts.append(shopping_ctx)
+    if video_ctx:
+        user_parts.append(video_ctx)
     if el_lines:
         user_parts.append('ИНТЕРАКТИВНЫЕ ЭЛЕМЕНТЫ (* = видно сейчас, но можно выбирать любой id со всей страницы):\n' + '\n'.join(el_lines))
     if page.get('excerpt'):
-        user_parts.append('ТЕКСТ СТРАНИЦЫ:\n' + str(page.get('excerpt'))[:2800])
+        user_parts.append('ТЕКСТ СТРАНИЦЫ:\n' + str(page.get('excerpt'))[:4500])
 
     chosen_model = str(msg.get('model') or '').strip()
     chosen_effort = str(msg.get('effort') or '')

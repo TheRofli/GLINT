@@ -142,4 +142,15 @@ assert.equal(findAll(links[0], n => n.localName === 'strong' && n.textContent ==
 assert.equal(findAll(links[0], n => n.localName === 'em' && n.textContent === 'v1.1').length, 1);
 assert.equal(linkRoot.textContent.includes('**'), false);
 
+// 6. Clickable video timestamp chips ([MM:SS] & [H:MM:SS]) without touching Markdown links
+const tsRoot = new FakeNode('div');
+renderMarkdown(tsRoot, 'Разбор: [02:15] вступление и [1:05:10] финал, ссылка [01:20](https://youtu.be/abc).', { document: fakeDoc });
+const chips = findAll(tsRoot, n => n.localName === 'button' && n.className.includes('tsChip'));
+assert.equal(chips.length, 2);
+assert.equal(chips[0].attrs['data-seek'], '135');
+assert.equal(chips[0].textContent, '▶ 02:15');
+assert.equal(chips[1].attrs['data-seek'], '3910');
+assert.equal(chips[1].textContent, '▶ 1:05:10');
+assert.equal(findAll(tsRoot, n => n.localName === 'a' && n.textContent === '01:20').length, 1);
+
 console.log('PASS: all markdown tests passed');

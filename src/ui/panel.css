@@ -1099,6 +1099,36 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
   100% { transform: translateX(100%); }
 }
 
+/* Clickable video timestamp seek chips */
+.tsChip {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 1px 8px; margin: 0 2px; border-radius: 999px;
+  font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums;
+  font-variation-settings: "wght" 620, "wdth" 100;
+  color: #7fcfff;
+  background: rgba(127, 207, 255, 0.14);
+  border: 1px solid rgba(127, 207, 255, 0.34);
+  vertical-align: baseline; cursor: pointer;
+  transition: transform 0.16s var(--m3-spring), background-color 0.14s var(--m3-quick), border-color 0.14s var(--m3-quick), color 0.14s var(--m3-quick);
+}
+.tsChip:hover {
+  transform: translateY(-1px);
+  background: rgba(208, 188, 255, 0.22);
+  border-color: rgba(208, 188, 255, 0.56);
+  color: var(--md-on-surface);
+}
+.tsChip.seeked {
+  background: rgba(208, 188, 255, 0.32);
+  border-color: #d0bcff;
+  transform: scale(0.96);
+}
+:root[data-theme="light"] .tsChip {
+  color: #0e7490; background: rgba(14, 116, 144, 0.1); border-color: rgba(14, 116, 144, 0.28);
+}
+:root[data-theme="light"] .tsChip:hover {
+  color: #6750a4; background: rgba(103, 80, 164, 0.12); border-color: rgba(103, 80, 164, 0.42);
+}
+
 /* Visual Product Cards (ChatGPT Visual Answers x M3 Expressive) */
 .vcHost:empty { display: none; }
 .vcWrap { display: flex; flex-direction: column; gap: 14px; margin: 6px 0 12px; }
