@@ -1634,18 +1634,7 @@ def extract_shopping_plan_llm(base_info, excerpt, vault, active_provider, active
     if not raw_text and active_provider and active_creds:
         try:
             if active_provider == 'openai':
-                body = {'model': active_model or 'gpt-6.2-sol', 'input': [{'role': 'user', 'content': prompt}], 'store': False}
-                with NET.post(API + '/responses', json=body, headers=access(active_creds), allow_redirects=False, timeout=(8, 18)) as r:
-                    if r.status_code == 200:
-                        data = r.json()
-                        raw_text = str(data.get('output_text') or '')
-                        if not raw_text:
-                            parts = []
-                            for item in data.get('output') or []:
-                                for part in (item.get('content') or []) if isinstance(item, dict) else []:
-                                    if isinstance(part, dict) and part.get('type') in ('output_text', 'text') and part.get('text'):
-                                        parts.append(str(part['text']))
-                            raw_text = '\n'.join(parts)
+                raw_text = call_provider_text('openai', active_creds, active_model, '', prompt, effort='low')
             elif active_provider == 'gemini':
                 gm = active_model if active_model and re.match(r'^[A-Za-z0-9._-]+$', active_model) else 'gemini-2.5-flash'
                 with NET.post(
@@ -2426,26 +2415,43 @@ AGENT_ACTIONS = ('highlight', 'click', 'type', 'select', 'scroll', 'navigate', '
 
 
 def call_provider_text(provider, creds, model, system_prompt, user_prompt, effort=''):
-    """Execute a single non-streaming text call on any of the 4 configured providers."""
+    """Execute a single text call on any of the 4 configured providers (uses SSE for OpenAI SIWC)."""
     model_id = str(model or '').strip()
     if provider == 'openai':
-        body = {'model': model_id or 'gpt-6.2-sol', 'input': [{'role': 'user', 'content': user_prompt}], 'store': False}
+        body = {
+            'model': model_id or 'gpt-6.2-sol',
+            'input': [{'role': 'user', 'content': user_prompt}],
+            'store': False,
+            'stream': True,
+        }
         if system_prompt:
             body['instructions'] = system_prompt
-        if effort and effort in EFFORTS:
-            body['reasoning'] = {'effort': effort}
-        with NET.post(API + '/responses', json=body, headers=access(creds), allow_redirects=False, timeout=(10, 45)) as r:
+        fast_effort = 'low' if effort in ('high', 'xhigh', 'max') else effort
+        if fast_effort and fast_effort in EFFORTS:
+            body['reasoning'] = {'effort': fast_effort}
+        headers = dict(access(creds), Accept='text/event-stream')
+        with NET.post(API + '/responses', json=body, headers=headers, allow_redirects=False, stream=True, timeout=(10, 45)) as r:
             check(r)
-            data = r.json()
-            text = str(data.get('output_text') or '').strip()
-            if not text:
-                parts = []
-                for item in data.get('output') or []:
-                    for part in (item.get('content') or []) if isinstance(item, dict) else []:
-                        if isinstance(part, dict) and part.get('type') in ('output_text', 'text') and part.get('text'):
-                            parts.append(str(part['text']))
-                text = '\n'.join(parts).strip()
-            return text
+            chunks = []
+            for event in events(r.iter_lines(chunk_size=512)):
+                kind = event.get('type')
+                response = event.get('response') or {}
+                if kind in ('response.output_text.delta', 'response.refusal.delta'):
+                    delta = event.get('delta', '')
+                    if delta:
+                        chunks.append(delta)
+                elif kind == 'response.completed':
+                    if not chunks:
+                        for item in response.get('output') or []:
+                            for part in (item.get('content') or []) if isinstance(item, dict) else []:
+                                if isinstance(part, dict) and part.get('type') in ('output_text', 'refusal'):
+                                    val = part.get('text') or part.get('refusal')
+                                    if val:
+                                        chunks.append(str(val))
+                    break
+                elif kind in ('response.failed', 'error'):
+                    raise Problem(error_code(response.get('error') or event.get('error') or event))
+            return ''.join(chunks).strip()
     if provider == 'anthropic':
         body = {'model': model_id or 'claude-sonnet-4-6', 'max_tokens': 2048, 'messages': [{'role': 'user', 'content': user_prompt}]}
         if system_prompt:

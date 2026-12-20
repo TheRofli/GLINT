@@ -1620,7 +1620,6 @@ async function runAgentLoop() {
         if (e.href) allowedUrls.add(e.href);
       }
 
-      const stepRow = addAgentStepRow(traceEl, step === 0 ? 'Анализирую страницу…' : `Шаг ${step + 1}…`);
       const packet = {
         provider: activeProvider,
         connection: st.connection,
@@ -1660,7 +1659,6 @@ async function runAgentLoop() {
       }
 
       if (plan.action === 'done') {
-        markAgentStepRow(stepRow, 'Готово', 'done');
         finalAnswer = plan.answer || 'Готово.';
         break;
       }
@@ -1677,8 +1675,9 @@ async function runAgentLoop() {
         return plan.label || plan.action;
       })();
 
+      let stepRow = null;
       if (isRiskyAgentAction(plan, snap, allowedUrls)) {
-        markAgentStepRow(stepRow, `Жду подтверждения: ${actionDesc}`, 'warn');
+        stepRow = addAgentStepRow(traceEl, `Жду подтверждения: ${actionDesc}`, 'warn');
         setStatus(false);
         const approved = await askAgentConfirm(traceEl, `Агент хочет выполнить действие:\n${actionDesc}`);
         if (agentAborted) break;
@@ -1690,7 +1689,7 @@ async function runAgentLoop() {
         }
         setStatus(true, '');
       } else {
-        markAgentStepRow(stepRow, actionDesc, '');
+        stepRow = addAgentStepRow(traceEl, actionDesc, '');
       }
 
       const execRes = await sendRuntimeAsync({
@@ -1831,7 +1830,7 @@ function fail(code) {
   if (code === 'voice_unavailable') {
     actions.push(['Голос', () => setView('settings', 'voice'), 'mic', true]);
   } else if (!isVoiceAuth && st.connected && pending) {
-    actions.push(['Повторить', ask, 'retry', !actions.length]);
+    actions.push(['Повторить', lastOp === 'agent_step' ? runAgentLoop : ask, 'retry', !actions.length]);
     actions.push(['Изменить', () => { inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus(); }, 'edit', false]);
   } else if (!isVoiceAuth && code === 'login') {
     actions.push(['Войти в ChatGPT', () => run('login', { provider: 'openai' }), 'openai', true]);

@@ -680,6 +680,20 @@ class ShoppingTests(unittest.TestCase):
         self.assertEqual(emitted[0][1]['plan']['action'], 'click')
         self.assertEqual(emitted[0][1]['plan']['id'], 2)
 
+    def test_call_provider_text_openai_uses_stream_true(self):
+        fake_resp = mock.MagicMock(status_code=200)
+        fake_resp.iter_lines.return_value = sse_lines([
+            {'type': 'response.output_text.delta', 'delta': '{"action":"highlight",'},
+            {'type': 'response.output_text.delta', 'delta': '"id":5,"done":true,"answer":"ok"}'},
+            {'type': 'response.completed', 'response': {'status': 'completed'}},
+        ])
+        fake_resp.__enter__.return_value = fake_resp
+        with mock.patch.object(bridge.NET, 'post', return_value=fake_resp) as mock_post:
+            out = bridge.call_provider_text('openai', {'access_token': 'tok'}, 'gpt-6.2-sol', 'sys', 'usr', effort='high')
+        self.assertTrue(mock_post.call_args.kwargs['json']['stream'])
+        self.assertEqual(mock_post.call_args.kwargs['json']['reasoning'], {'effort': 'low'})
+        self.assertEqual(out, '{"action":"highlight","id":5,"done":true,"answer":"ok"}')
+
 
 if __name__ == '__main__':
     unittest.main()
