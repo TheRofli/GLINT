@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Поиск с GPT",
-  "version": "2.0.0",
-  "description": "Выбери модель и уровень рассуждения в боковой панели Google и Яндекса. Вход через ChatGPT.",
+  "name": "Поиск с AI",
+  "version": "1.0.0",
+  "description": "Боковая панель ChatGPT, Claude и GigaChat для поиска Google и Яндекса в Яндекс Браузере.",
   "background": {
     "service_worker": "worker.js"
   },
