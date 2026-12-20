@@ -349,7 +349,10 @@
       <textarea id="promptInput" rows="1" maxlength="32000" placeholder="Спросите о чём угодно" aria-label="Спросите о чём угодно"></textarea>
 
       <div class="composerBar">
-        <button id="plusBtn" class="plusBtn m3-layer" type="button" title="Действия" aria-label="Действия" aria-expanded="false"></button>
+        <div class="composerLeft">
+          <button id="plusBtn" class="plusBtn m3-layer" type="button" title="Действия" aria-label="Действия" aria-expanded="false"></button>
+          <button id="agentToggleBtn" class="agentToggle m3-layer" type="button" title="Режим агента: подсветка, клики, формы и вкладки" aria-pressed="false"></button>
+        </div>
         <div class="composerRight">
           <button id="modelPill" class="modelPill m3-layer" type="button" aria-expanded="false">
             <span id="modelPillLogo" class="mpPillLogo" hidden></span>

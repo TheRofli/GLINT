@@ -46,35 +46,40 @@
     return tokens;
   }
 
-  function appendInline(doc, parent, str) {
+  function appendInline(doc, parent, str, inLink = false) {
     for (const tok of parseInline(str)) {
       if (tok.type === 'text') {
         parent.append(doc.createTextNode(tok.value));
       } else if (tok.type === 'code') {
         parent.append(makeEl(doc, 'code', '', tok.value));
       } else if (tok.type === 'link') {
-        const a = makeEl(doc, 'a', '', tok.label);
-        a.href = tok.href;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        parent.append(a);
+        if (inLink) {
+          parent.append(doc.createTextNode(tok.label));
+        } else {
+          const a = makeEl(doc, 'a');
+          a.href = tok.href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          appendInline(doc, a, tok.label, true);
+          parent.append(a);
+        }
       } else if (tok.type === 'bolditalic') {
         const s = makeEl(doc, 'strong');
         const e = makeEl(doc, 'em');
-        appendInline(doc, e, tok.value);
+        appendInline(doc, e, tok.value, inLink);
         s.append(e);
         parent.append(s);
       } else if (tok.type === 'bold') {
         const s = makeEl(doc, 'strong');
-        appendInline(doc, s, tok.value);
+        appendInline(doc, s, tok.value, inLink);
         parent.append(s);
       } else if (tok.type === 'italic') {
         const e = makeEl(doc, 'em');
-        appendInline(doc, e, tok.value);
+        appendInline(doc, e, tok.value, inLink);
         parent.append(e);
       } else if (tok.type === 'strike') {
         const d = makeEl(doc, 'del');
-        appendInline(doc, d, tok.value);
+        appendInline(doc, d, tok.value, inLink);
         parent.append(d);
       }
     }

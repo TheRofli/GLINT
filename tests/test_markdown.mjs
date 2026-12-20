@@ -133,4 +133,13 @@ const cb = findAll(streamRoot, n => n.className.includes('codeblock streaming'))
 assert.equal(cb.length, 1);
 assert.equal(findAll(cb[0], n => n.localName === 'code')[0].textContent, 'const a = 1;');
 
+// 5. Nested formatting inside Markdown link labels (no literal asterisks)
+const linkRoot = new FakeNode('div');
+renderMarkdown(linkRoot, '[**GLINT** *v1.1*](https://github.com/TheRofli/GLINT)', { document: fakeDoc });
+const links = findAll(linkRoot, n => n.localName === 'a');
+assert.equal(links.length, 1);
+assert.equal(findAll(links[0], n => n.localName === 'strong' && n.textContent === 'GLINT').length, 1);
+assert.equal(findAll(links[0], n => n.localName === 'em' && n.textContent === 'v1.1').length, 1);
+assert.equal(linkRoot.textContent.includes('**'), false);
+
 console.log('PASS: all markdown tests passed');

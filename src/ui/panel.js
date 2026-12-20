@@ -58,6 +58,7 @@ const fileInput = $('#fileInput');
 const composerCard = $('#composerCard');
 const inputEl = $('#promptInput');
 const composerWave = $('#composerWave');
+const agentToggleBtn = $('#agentToggleBtn');
 const newChatTopBtn = $('#newChatTopBtn');
 const voiceBtn = $('#voiceBtn');
 const sendBtn = $('#send');
@@ -87,6 +88,9 @@ let attachByDefault = true;
 let autoSend = true;
 let voiceProvider = 'auto'; // 'auto' | 'groq' | 'gemini' | 'windows'
 let nextAskShopping = false;
+let agentMode = false;
+let agentAborted = false;
+let lastAskedUrl = '';
 let systemDark = true;
 let themeMode = 'dark';
 let isWide = false;
@@ -138,6 +142,7 @@ newChatTopBtn.append(searchIcon('plus', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
 $('#closeBtn').append(searchIcon('close', 17));
 $('#plusBtn').append(searchIcon('plus', 19));
+agentToggleBtn.append(searchIcon('cursor', 14), document.createTextNode('Агент'));
 $('#voiceBtn').append(searchIcon('mic', 17));
 $('#scrollDownBtn').append(searchIcon('down', 14), document.createTextNode('Вниз'));
 $('#lightboxClose').append(searchIcon('close', 16));
@@ -334,6 +339,9 @@ function buildSystemPrompt() {
   const perTabExcerptLimit = Math.max(1200, Math.floor(7500 / Math.max(1, totalSources)));
 
   if (hasPage) {
+    if (history.length > 0 && lastAskedUrl && pageContext.url && pageContext.url !== lastAskedUrl) {
+      sections.push(`ВАЖНО: Пользователь переключил вкладку браузера! Текущий вопрос относится к НОВОЙ открытой странице «${pageContext.title || pageContext.domain}» (${pageContext.url}), а не к предыдущему сайту из истории диалога.`);
+    }
     const lines = [`Страница: «${pageContext.title || 'без названия'}» (${pageContext.url || ''}).`];
     if (pageContext.selection) lines.push('Выделенный фрагмент:\n' + pageContext.selection);
     if (pageContext.excerpt) lines.push('Текст страницы:\n' + pageContext.excerpt.slice(0, perTabExcerptLimit));
@@ -1054,7 +1062,7 @@ function filterTabsPicker() {
 
 function syncControls() {
   const st = getCurrentProviderState();
-  const generating = busy === 'ask';
+  const generating = busy === 'ask' || busy === 'agent';
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
   sendBtn.disabled = !generating && !(canSend && (inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0));
   setSendIcon(generating ? 'stop' : 'send');
@@ -1330,8 +1338,21 @@ function renderProductCards(container, payload) {
     const titleRow = el('div', 'vcTitleRow');
     titleRow.append(searchIcon('tag', 14), document.createTextNode('Этот же товар в магазинах'));
     head.append(titleRow);
+    const headRight = el('div', 'vcHeadRight');
+    const topUrls = exact.filter(o => !o.is_current).map(o => safeCardUrl(o.url)).filter(Boolean).slice(0, 3);
+    if (topUrls.length) {
+      const openBtn = el('button', 'vcOpenTopBtn m3-layer', `Открыть ${topUrls.length} ↗`);
+      openBtn.type = 'button';
+      openBtn.title = 'Открыть лучшие предложения в новых вкладках';
+      openBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        chrome.runtime.sendMessage({ type: 'glint-agent-exec', action: { action: 'open_tabs', urls: topUrls } });
+      });
+      headRight.append(openBtn);
+    }
     const bestSave = exact.find(o => o.savings_text)?.savings_text;
-    head.append(el('span', 'vcBadge' + (bestSave ? ' save' : ''), bestSave || `${exact.length} предл.`));
+    headRight.append(el('span', 'vcBadge' + (bestSave ? ' save' : ''), bestSave || `${exact.length} предл.`));
+    head.append(headRight);
     const list = el('div', 'vcList');
     exact.forEach(item => list.append(makeCard(item)));
     sec.append(head, list);
@@ -1402,6 +1423,7 @@ function ask() {
   const packet = { provider: activeProvider, connection: st.connection, model: model.id, effort, input: [...history, { role: 'user', content: pending }] };
   const sys = buildSystemPrompt();
   if (sys) packet.system = sys;
+  if (attached && panelMode === 'page' && pageContext?.url) lastAskedUrl = pageContext.url;
   const isShopping = nextAskShopping || (attached && panelMode === 'page' && /(?:найд[иё]|поищ|дешевл|выгодн|где купить|сравни цен|cheaper|best price)/i.test(pending));
   nextAskShopping = false;
   if (isShopping && pageContext) {
@@ -1426,8 +1448,298 @@ function ask() {
   run('ask', packet);
 }
 
+function updateAgentUi() {
+  agentToggleBtn.setAttribute('aria-pressed', String(agentMode));
+  inputEl.placeholder = agentMode
+    ? 'Что сделать на странице? (подсветить, открыть, заполнить…)'
+    : 'Спросите о чём угодно';
+}
+
+function sendRuntimeAsync(payload) {
+  return new Promise(resolve => {
+    try {
+      chrome.runtime.sendMessage(payload, res => {
+        if (chrome.runtime.lastError) return resolve({ ok: false, error: chrome.runtime.lastError.message || 'error' });
+        resolve(res || { ok: false });
+      });
+    } catch (e) {
+      resolve({ ok: false, error: e?.message || 'error' });
+    }
+  });
+}
+
+function callNativeOnce(op, data) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, val) => { if (!settled) { settled = true; fn(val); } };
+    try {
+      const packet = { op, ...data };
+      if (new TextEncoder().encode(JSON.stringify(packet)).length > 1_900_000) return finish(reject, 'size');
+      const port = chrome.runtime.connectNative(HOST);
+      wire = port;
+      port.onDisconnect.addListener(() => {
+        const err = chrome.runtime.lastError?.message || '';
+        if (wire === port) wire = null;
+        if (!settled) finish(reject, agentAborted ? 'stopped' : (err ? 'bridge' : 'lost'));
+      });
+      port.onMessage.addListener(msg => {
+        if (wire !== port) return;
+        if (msg.type === 'stage') {
+          setStatus(true, '');
+          return;
+        }
+        if (msg.type === 'cards' && draft?.cardsHost) {
+          draft.cards = msg;
+          renderProductCards(draft.cardsHost, msg);
+          scrollBottom();
+          return;
+        }
+        disconnect();
+        if (msg.type === 'error') return finish(reject, msg.code || 'internal');
+        finish(resolve, msg);
+      });
+      port.postMessage(packet);
+    } catch {
+      disconnect();
+      finish(reject, 'bridge');
+    }
+  });
+}
+
+function isRiskyAgentAction(plan, snapshot, allowedUrls) {
+  if (!plan || !plan.action) return false;
+  if (plan.action === 'type' || plan.action === 'select' || plan.risky) return true;
+  if (plan.action === 'click') {
+    const elMeta = (snapshot?.elements || []).find(x => x.id === plan.id);
+    const label = `${elMeta?.text || ''} ${plan.label || ''}`;
+    if (/купить|оплат|оформ|заказ|удал|подтверд|отправ|войти|выйти|buy|checkout|pay|order|delete|remove|submit|confirm|sign out|log out/i.test(label)) {
+      return true;
+    }
+  }
+  if (plan.action === 'navigate' && plan.url) {
+    try {
+      const targetHost = new URL(plan.url).hostname.replace(/^www\./, '').toLowerCase();
+      const curHost = String(snapshot?.domain || '').toLowerCase();
+      if (targetHost && curHost && targetHost !== curHost && !allowedUrls.has(plan.url)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function askAgentConfirm(traceEl, summaryText) {
+  return new Promise(resolve => {
+    const card = el('div', 'agentConfirm');
+    card.append(el('div', 'agentConfirmText', summaryText));
+    const acts = el('div', 'agentConfirmActions');
+    let answered = false;
+    const done = val => {
+      if (answered) return;
+      answered = true;
+      card.remove();
+      resolve(val);
+    };
+    const okBtn = el('button', 'primaryBtn m3-layer', 'Разрешить');
+    okBtn.type = 'button';
+    okBtn.addEventListener('click', () => done(true));
+    const noBtn = el('button', 'ghostBtn m3-layer', 'Отмена');
+    noBtn.type = 'button';
+    noBtn.addEventListener('click', () => done(false));
+    acts.append(okBtn, noBtn);
+    card.append(acts);
+    traceEl.append(card);
+    scrollBottom();
+  });
+}
+
+function addAgentStepRow(traceEl, text, state = '') {
+  const row = el('div', 'agentStep' + (state ? ' ' + state : ''));
+  row.append(el('span', 'agentStepDot'), el('span', 'agentStepText', text));
+  traceEl.append(row);
+  scrollBottom();
+  return row;
+}
+
+function markAgentStepRow(row, text, state = 'done') {
+  if (!row) return;
+  row.className = 'agentStep ' + state;
+  const txt = row.querySelector('.agentStepText');
+  if (txt && text) txt.textContent = text;
+}
+
+async function runAgentLoop() {
+  const st = getCurrentProviderState();
+  const { model, effort } = getModelAndEffortFor(activeProvider);
+  if (!pending || !st.connected || !model || busy) return;
+  const goal = pending;
+  agentAborted = false;
+  busy = 'agent';
+  lastOp = 'agent_step';
+  homeHero.hidden = true;
+  problemEl.hidden = true;
+  if (lastRetryBtn) { lastRetryBtn.remove(); lastRetryBtn = null; }
+  lastChips?.remove(); lastChips = null;
+
+  const meta = el('div', 'meta');
+  meta.append(providerIcon(activeProvider, 13), el('span', 'modelName', (model.label || model.id) + ' · Агент'));
+  const teleEl = el('span', 'telemetry', '0.0s');
+  meta.append(teleEl);
+  const traceEl = el('div', 'agentTrace');
+  const cardsHost = el('div', 'vcHost');
+  const answer = el('div', 'answer');
+  threadEl.append(meta, traceEl, cardsHost, answer);
+
+  const startedAt = performance.now();
+  draft = { meta, teleEl, thinkingBox: null, thinkingBody: null, thinkingText: '', cardsHost, cards: null, answer, text: '', startedAt };
+  stopElapsedTick();
+  tickTimer = setInterval(() => {
+    if (!draft) return stopElapsedTick();
+    draft.teleEl.textContent = ((performance.now() - draft.startedAt) / 1000).toFixed(1) + 's';
+  }, 150);
+  syncControls();
+  setStatus(true, '');
+
+  const stepsLog = [];
+  const allowedUrls = new Set();
+  const isShoppingGoal = /(?:найд[иё]|поищ|дешевл|выгодн|где купить|сравни цен|cheaper|best price)/i.test(goal);
+  let finalAnswer = '';
+
+  try {
+    for (let step = 0; step < 8; step++) {
+      if (agentAborted) break;
+      setStatus(true, '');
+      const snap = await sendRuntimeAsync({ type: 'glint-agent-snapshot' });
+      if (!snap.ok) {
+        finalAnswer = snap.error || 'Не удалось прочитать страницу.';
+        break;
+      }
+      if (snap.url) lastAskedUrl = snap.url;
+      for (const e of snap.elements || []) {
+        if (e.href) allowedUrls.add(e.href);
+      }
+
+      const stepRow = addAgentStepRow(traceEl, step === 0 ? 'Анализирую страницу…' : `Шаг ${step + 1}…`);
+      const packet = {
+        provider: activeProvider,
+        connection: st.connection,
+        model: model.id,
+        effort,
+        goal,
+        page: {
+          url: snap.url,
+          title: snap.title,
+          domain: snap.domain,
+          scrollY: snap.scrollY,
+          scrollHeight: snap.scrollHeight,
+          viewportHeight: snap.viewportHeight,
+          excerpt: snap.excerpt,
+          elements: snap.elements,
+        },
+        steps_log: stepsLog,
+      };
+      if (step === 0 && isShoppingGoal && pageContext) {
+        packet.shopping = true;
+        packet.page_product = {
+          title: pageContext.title || snap.title || '',
+          url: pageContext.url || snap.url || '',
+          domain: pageContext.domain || snap.domain || '',
+          excerpt: (pageContext.excerpt || snap.excerpt || '').slice(0, 2600),
+          ...(pageContext.product || {}),
+        };
+      }
+
+      const resp = await callNativeOnce('agent_step', packet);
+      const plan = resp?.plan || { action: 'done', done: true, answer: 'Готово.' };
+
+      if (draft?.cards) {
+        for (const o of [...(draft.cards.exact || []), ...(draft.cards.alternatives || [])]) {
+          if (o.url) allowedUrls.add(o.url);
+        }
+      }
+
+      if (plan.action === 'done') {
+        markAgentStepRow(stepRow, 'Готово', 'done');
+        finalAnswer = plan.answer || 'Готово.';
+        break;
+      }
+
+      const actionDesc = (() => {
+        if (plan.action === 'highlight') return `Подсветить: ${plan.label || 'элемент'}`;
+        if (plan.action === 'click') return `Нажать: ${plan.label || '#' + plan.id}`;
+        if (plan.action === 'type') return `Ввести «${(plan.text || '').slice(0, 40)}»${plan.submit ? ' и отправить' : ''}`;
+        if (plan.action === 'select') return `Выбрать «${plan.value || ''}»`;
+        if (plan.action === 'scroll') return `Прокрутить (${plan.direction || 'down'})`;
+        if (plan.action === 'open_tabs') return `Открыть ${plan.urls?.length || 0} вкл.`;
+        if (plan.action === 'navigate') return `Перейти: ${plan.url}`;
+        if (plan.action === 'back') return 'Назад';
+        return plan.label || plan.action;
+      })();
+
+      if (isRiskyAgentAction(plan, snap, allowedUrls)) {
+        markAgentStepRow(stepRow, `Жду подтверждения: ${actionDesc}`, 'warn');
+        setStatus(false);
+        const approved = await askAgentConfirm(traceEl, `Агент хочет выполнить действие:\n${actionDesc}`);
+        if (agentAborted) break;
+        if (!approved) {
+          markAgentStepRow(stepRow, `Отменено: ${actionDesc}`, 'warn');
+          stepsLog.push(`Отклонено пользователем: ${actionDesc}`);
+          finalAnswer = plan.answer || 'Действие отменено. Подскажи, как сделать иначе.';
+          break;
+        }
+        setStatus(true, '');
+      } else {
+        markAgentStepRow(stepRow, actionDesc, '');
+      }
+
+      const execRes = await sendRuntimeAsync({ type: 'glint-agent-exec', tabId: snap.tabId, action: plan });
+      if (execRes?.ok) {
+        markAgentStepRow(stepRow, actionDesc, 'done');
+        stepsLog.push(`Выполнено: ${actionDesc}` + (execRes.text ? ` («${execRes.text}»)` : ''));
+      } else {
+        markAgentStepRow(stepRow, `Ошибка: ${execRes?.error || actionDesc}`, 'warn');
+        stepsLog.push(`Ошибка при «${actionDesc}»: ${execRes?.error || 'unknown'}`);
+      }
+
+      if (plan.done && plan.answer) {
+        finalAnswer = plan.answer;
+        break;
+      }
+
+      if (plan.action === 'click' || plan.action === 'navigate' || plan.action === 'back') {
+        await new Promise(r => setTimeout(r, 850));
+      } else {
+        await new Promise(r => setTimeout(r, 320));
+      }
+    }
+
+    if (!agentAborted) {
+      draft.text = finalAnswer || 'Выполнено. Посмотри на страницу или уточни следующий шаг.';
+      busy = '';
+      setStatus();
+      finishDraft(true, null, Math.round(performance.now() - startedAt));
+      syncControls();
+      scrollBottom();
+    } else {
+      busy = '';
+      setStatus();
+      finishDraft(false);
+      syncControls();
+    }
+  } catch (errCode) {
+    busy = '';
+    setStatus();
+    if (errCode === 'stopped' || agentAborted) {
+      finishDraft(false);
+      syncControls();
+    } else {
+      fail(typeof errCode === 'string' ? errCode : 'internal');
+    }
+  }
+}
+
 function submit() {
-  if (busy === 'ask') return stop();
+  if (busy === 'ask' || busy === 'agent') return stop();
   if (!anyConnected()) { openModelPopover('providers'); return; }
   const st = getCurrentProviderState();
   const hasContent = !!inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0;
@@ -1443,13 +1755,14 @@ function submit() {
   inputEl.value = '';
   resizeInput();
   addUserBubble(pending + (noteParts.length ? ` [${noteParts.join(' · ')}]` : ''), history.length);
-  ask();
+  if (agentMode && !attachedImages.length && !attachedFiles.length) runAgentLoop();
+  else ask();
 }
 
 function newChat() {
-  if (busy === 'ask') stop();
+  if (busy === 'ask' || busy === 'agent') stop();
   closePopovers();
-  history = []; currentChatId = ''; pending = '';
+  history = []; currentChatId = ''; pending = ''; lastAskedUrl = '';
   lastChips = lastRetryBtn = null;
   threadEl.replaceChildren();
   problemEl.hidden = true;
@@ -1524,7 +1837,7 @@ function fail(code) {
 }
 
 function disconnect() { const old = wire; wire = null; old?.disconnect(); }
-function stop() { disconnect(); fail('stopped'); }
+function stop() { agentAborted = true; disconnect(); fail('stopped'); }
 
 function applyProvidersPayload(payload) {
   if (payload?.voice && typeof payload.voice === 'object') {
@@ -1817,8 +2130,9 @@ async function loadPrefs() {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
       'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession',
+      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode',
     ]);
+    if (typeof p.agentMode === 'boolean') agentMode = p.agentMode;
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
     if (p.voiceCache && typeof p.voiceCache === 'object') {
       voiceState = { groq_connected: !!p.voiceCache.groq_connected, groq_hint: p.voiceCache.groq_hint || '' };
@@ -1862,6 +2176,7 @@ async function loadPrefs() {
   applyWidthMenu();
   updateProviderUi();
   updateGroqUi();
+  updateAgentUi();
 }
 
 async function init(msg) {
@@ -2048,6 +2363,12 @@ connectHintBtn.addEventListener('click', e => { e.stopPropagation(); openModelPo
 plusBtn.addEventListener('click', e => {
   e.stopPropagation();
   const open = plusMenu.hidden; closePopovers(); plusMenu.hidden = !open; plusBtn.setAttribute('aria-expanded', String(open));
+});
+agentToggleBtn.addEventListener('click', () => {
+  agentMode = !agentMode;
+  chrome.storage.local.set({ agentMode }).catch(() => {});
+  updateAgentUi();
+  inputEl.focus({ preventScroll: true });
 });
 $('#plusPhoto').addEventListener('click', () => { closePopovers(); fileInput.click(); });
 fileInput.addEventListener('change', () => {
@@ -2240,7 +2561,7 @@ document.addEventListener('keydown', e => {
       else closePopovers();
     } else if (!topMenu.hidden || !plusMenu.hidden) closePopovers();
     else if (currentView !== 'chat') setView('chat');
-    else if (busy === 'ask') stop();
+    else if (busy === 'ask' || busy === 'agent') stop();
     else hidePanel();
   } else if (e.key === 'Enter' && !e.shiftKey && e.target === inputEl) { e.preventDefault(); submit(); }
   else if (e.key === 'ArrowUp' && e.target === inputEl && !inputEl.value && lastUserPrompt) { inputEl.value = lastUserPrompt; resizeInput(); syncControls(); }

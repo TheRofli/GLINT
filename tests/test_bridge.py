@@ -630,6 +630,56 @@ class ShoppingTests(unittest.TestCase):
         self.assertIn('17 708 ₽', sent_instructions)
         self.assertIn('WD Black SN850X 1TB', sent_instructions)
 
+    def test_validate_agent_plan(self):
+        ok_hl = bridge.validate_agent_plan({'action': 'highlight', 'id': '7', 'label': 'Кнопка', 'done': True, 'answer': 'Вот она.'})
+        self.assertEqual(ok_hl['action'], 'highlight')
+        self.assertEqual(ok_hl['id'], 7)
+        self.assertTrue(ok_hl['done'])
+
+        ok_type = bridge.validate_agent_plan({'action': 'type', 'id': 3, 'text': 'hello', 'risky': False})
+        self.assertTrue(ok_type['risky'])
+
+        ok_tabs = bridge.validate_agent_plan({
+            'action': 'open_tabs',
+            'urls': ['https://a.com', 'javascript:alert(1)', 'https://b.com', 'https://a.com', 'https://c.com', 'https://d.com', 'https://e.com', 'https://f.com'],
+        })
+        self.assertEqual(ok_tabs['urls'], ['https://a.com', 'https://b.com', 'https://c.com', 'https://d.com', 'https://e.com'])
+
+        bad_nav = bridge.validate_agent_plan({'action': 'navigate', 'url': 'javascript:void(0)'})
+        self.assertEqual(bad_nav['action'], 'done')
+
+        bad_json = bridge.validate_agent_plan(None, fallback_text='fallback')
+        self.assertEqual(bad_json, {'action': 'done', 'done': True, 'answer': 'fallback'})
+
+    def test_handle_agent_step_emits_action(self):
+        fake_vault = {
+            'version': 2,
+            'providers': {'openai': {'access_token': 'tok', 'connection': 'c1', 'expires': 9999999999}, 'anthropic': {}, 'gemini': {}, 'gigachat': {}},
+            'voice': {},
+        }
+        fake_ctx = mock.MagicMock()
+        fake_ctx.__enter__.return_value = None
+        emitted = []
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge, 'call_provider_text', return_value='{"action":"click","id":2,"label":"src"}'), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_agent_step({
+                'provider': 'openai',
+                'connection': 'c1',
+                'model': 'gpt-6.2-sol',
+                'goal': 'Открой папку src',
+                'page': {
+                    'url': 'https://github.com/TheRofli/GLINT',
+                    'title': 'GLINT',
+                    'elements': [{'id': 2, 'tag': 'a', 'text': 'src', 'href': 'https://github.com/TheRofli/GLINT/tree/main/src', 'inView': True}],
+                },
+            })
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0][0], 'agent_action')
+        self.assertEqual(emitted[0][1]['plan']['action'], 'click')
+        self.assertEqual(emitted[0][1]['plan']['id'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

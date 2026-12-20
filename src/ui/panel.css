@@ -675,8 +675,8 @@ input[type="password"] { font-family: var(--font-mono); font-size: 12.5px; }
 .answer pre > code { background: transparent; padding: 0; font: 12.5px/1.58 var(--font-mono); white-space: pre; }
 .tablewrap { margin: 0.75em 0; overflow-x: auto; border: 1px solid var(--md-surface-high); border-radius: 16px; background: var(--md-surface-low); }
 .answer table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-.answer th { text-align: left; font-weight: 640; color: var(--md-on-surface); background: var(--md-surface-container); padding: 9px 12px; }
-.answer td { padding: 8px 12px; border-top: 1px solid var(--md-surface-high); color: var(--md-on-surface-var); }
+.answer th { text-align: left; font-weight: 640; color: var(--md-on-surface); background: var(--md-surface-container); padding: 9px 12px; overflow-wrap: normal; word-break: normal; }
+.answer td { padding: 8px 12px; border-top: 1px solid var(--md-surface-high); color: var(--md-on-surface-var); overflow-wrap: break-word; word-break: normal; }
 .answer tbody tr:hover td { background: rgba(255, 255, 255, 0.025); }
 :root[data-theme="light"] .answer tbody tr:hover td { background: rgba(29, 27, 32, 0.03); }
 
@@ -832,8 +832,60 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
 }
 #promptInput::placeholder { color: var(--md-outline); }
 
-.composerBar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
+.composerBar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 2px; }
+.composerLeft { display: flex; align-items: center; gap: 6px; flex: none; }
 .composerRight { display: flex; align-items: center; gap: 6px; min-width: 0; }
+
+.agentToggle {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 36px; padding: 0 11px; border-radius: 999px;
+  font-size: 12px; font-variation-settings: "wght" 560, "wdth" 98;
+  color: var(--md-on-surface-var); background: var(--md-surface-highest);
+  border: 1px solid transparent; flex: none;
+  transition: border-radius 0.28s var(--m3-spring), background-color 0.16s var(--m3-quick), border-color 0.16s var(--m3-quick), color 0.16s var(--m3-quick);
+}
+:root[data-theme="light"] .agentToggle { background: var(--md-surface-container); }
+.agentToggle:hover { color: var(--md-on-surface); }
+.agentToggle[aria-pressed="true"] {
+  border-radius: 13px;
+  color: var(--md-on-primary-container);
+  background: var(--md-primary-container);
+  border-color: rgba(127, 207, 255, 0.48);
+  box-shadow: 0 0 14px rgba(127, 207, 255, 0.18);
+}
+
+/* Browser Agent live step trace & confirmation card */
+.agentTrace { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 8px; }
+.agentTrace:empty { display: none; }
+.agentStep {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 10px; border-radius: 12px;
+  background: var(--md-surface-container); color: var(--md-on-surface-var);
+  font-size: 12px; line-height: 1.35;
+}
+.agentStepDot { width: 7px; height: 7px; border-radius: 999px; background: var(--md-primary); flex: none; }
+.agentStep.done .agentStepDot { background: #34d399; }
+.agentStep.warn .agentStepDot { background: #f59e0b; }
+.agentStepText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agentConfirm {
+  display: flex; flex-direction: column; gap: 9px;
+  padding: 11px 13px; border-radius: 16px; margin-top: 2px;
+  background: var(--md-surface-high);
+  border: 1px solid rgba(208, 188, 255, 0.42);
+}
+.agentConfirmText { font-size: 12.5px; color: var(--md-on-surface); line-height: 1.4; }
+.agentConfirmActions { display: flex; align-items: center; gap: 8px; }
+
+.vcHeadRight { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.vcOpenTopBtn {
+  height: 22px; padding: 0 9px; border-radius: 999px;
+  font-size: 10.5px; font-variation-settings: "wght" 600, "wdth" 100;
+  color: var(--md-primary); background: rgba(208, 188, 255, 0.14);
+  border: 1px solid rgba(208, 188, 255, 0.28);
+  transition: background-color 0.14s var(--m3-quick), border-color 0.14s var(--m3-quick);
+}
+.vcOpenTopBtn:hover { background: rgba(208, 188, 255, 0.24); border-color: rgba(208, 188, 255, 0.5); }
+:root[data-theme="light"] .vcOpenTopBtn { background: rgba(103, 80, 164, 0.1); border-color: rgba(103, 80, 164, 0.26); }
 
 /* Rotating M3 Tonal + Button */
 .plusBtn {

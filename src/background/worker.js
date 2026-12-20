@@ -565,7 +565,346 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     })().catch(err => reply({ error: err?.message || 'Не удалось снять скриншот текущей вкладки.' }));
     return true;
   }
+  if (message?.type === 'glint-agent-snapshot') {
+    (async () => {
+      const tab = Number.isInteger(message.tabId)
+        ? await chrome.tabs.get(message.tabId).catch(() => null)
+        : await getActiveBrowserTab();
+      if (!tab?.id || isRestrictedUrl(tab.url)) {
+        return reply({ ok: false, error: 'Открой обычный сайт (http/https), чтобы агент мог работать со страницей.' });
+      }
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: domSnapshotFn,
+      });
+      if (!result) return reply({ ok: false, error: 'Не удалось прочитать элементы страницы.' });
+      reply({ ok: true, tabId: tab.id, ...result });
+    })().catch(err => reply({ ok: false, error: err?.message || 'Нет доступа к странице.' }));
+    return true;
+  }
+  if (message?.type === 'glint-agent-exec') {
+    (async () => {
+      const act = message.action || {};
+      const kind = String(act.action || '').trim();
+      const tab = Number.isInteger(message.tabId)
+        ? await chrome.tabs.get(message.tabId).catch(() => null)
+        : await getActiveBrowserTab();
+      if (!tab?.id) return reply({ ok: false, error: 'Не найдена активная вкладка.' });
+
+      if (kind === 'open_tabs') {
+        const rawUrls = Array.isArray(act.urls) ? act.urls : (act.url ? [act.url] : []);
+        const validUrls = rawUrls.map(u => String(u || '').trim()).filter(u => /^https?:\/\/[^\s<>"]+$/i.test(u)).slice(0, 5);
+        if (!validUrls.length) return reply({ ok: false, error: 'Нет валидных ссылок для открытия.' });
+        let opened = 0;
+        for (let i = 0; i < validUrls.length; i++) {
+          try {
+            await chrome.tabs.create({ url: validUrls[i], windowId: tab.windowId, index: tab.index + 1 + i, active: false });
+            opened++;
+          } catch {}
+        }
+        return reply({ ok: opened > 0, opened, urls: validUrls.slice(0, opened) });
+      }
+
+      if (kind === 'navigate') {
+        const target = String(act.url || '').trim();
+        if (!/^https?:\/\/[^\s<>"]+$/i.test(target)) return reply({ ok: false, error: 'Недопустимый URL для перехода.' });
+        await chrome.tabs.update(tab.id, { url: target });
+        await waitForTabComplete(tab.id, 4500);
+        return reply({ ok: true, url: target, navigated: true });
+      }
+
+      if (kind === 'back') {
+        if (chrome.tabs.goBack) {
+          await chrome.tabs.goBack(tab.id).catch(() => {});
+          await waitForTabComplete(tab.id, 2000);
+        }
+        return reply({ ok: true, navigated: true });
+      }
+
+      if (isRestrictedUrl(tab.url)) {
+        return reply({ ok: false, error: 'Нельзя выполнять действия на служебной странице браузера.' });
+      }
+
+      if (!['highlight', 'click', 'type', 'select', 'scroll', 'clear_highlight'].includes(kind)) {
+        return reply({ ok: false, error: 'Неизвестное действие.' });
+      }
+
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        func: execPageActionFn,
+        args: [act],
+      });
+      if (kind === 'click' && result?.ok) {
+        await new Promise(r => setTimeout(r, 700));
+      }
+      reply(result || { ok: false, error: 'Действие не выполнилось.' });
+    })().catch(err => reply({ ok: false, error: err?.message || 'Ошибка выполнения действия.' }));
+    return true;
+  }
 });
+
+function waitForTabComplete(tabId, timeoutMs = 4000) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpd);
+      resolve();
+    };
+    const onUpd = (id, info) => {
+      if (id === tabId && info.status === 'complete') finish();
+    };
+    chrome.tabs.onUpdated.addListener(onUpd);
+    const timer = setTimeout(finish, timeoutMs);
+  });
+}
+
+// Self-contained DOM element map extractor for GLINT Agent mode (skips sensitive inputs)
+function domSnapshotFn() {
+  for (const old of document.querySelectorAll('[data-glint-id]')) {
+    old.removeAttribute('data-glint-id');
+  }
+  const SENSITIVE_RE = /passw|cvv|cvc|card.?num|cc-|otp|pin|secret|token/i;
+  const isSensitive = el => {
+    if (!el || el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
+    const t = String(el.getAttribute('type') || '').toLowerCase();
+    if (t === 'password' || t === 'hidden' || t === 'file') return true;
+    const meta = [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label')].filter(Boolean).join(' ');
+    return SENSITIVE_RE.test(meta);
+  };
+  const isVisible = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.05;
+  };
+  const vh = window.innerHeight || 800;
+  const vw = window.innerWidth || 1280;
+  const selector = 'a[href], button, [role="button"], [role="link"], [role="tab"], input, textarea, select, summary, h1, h2, h3';
+  const candidates = [];
+  const seen = new Set();
+
+  for (const node of document.querySelectorAll(selector)) {
+    if (seen.has(node) || isSensitive(node) || !isVisible(node)) continue;
+    const r = node.getBoundingClientRect();
+    const tag = node.tagName.toLowerCase();
+    const text = (node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    const placeholder = String(node.getAttribute('placeholder') || '').trim().slice(0, 60);
+    const href = tag === 'a' && /^https?:\/\//i.test(node.href || '') ? node.href.slice(0, 220) : '';
+    if (!text && !placeholder && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+    const inView = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+    const isInteractive = ['a', 'button', 'input', 'textarea', 'select', 'summary'].includes(tag) || ['button', 'link', 'tab'].includes(node.getAttribute('role') || '');
+    const score = (inView ? 10 : 0) + (isInteractive ? 5 : 0) + (href && !href.includes('#') ? 2 : 0);
+    seen.add(node);
+    candidates.push({ node, tag, role: String(node.getAttribute('role') || ''), text, href, inputType: tag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '', placeholder, inView, score });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const chosen = candidates.slice(0, 65);
+  const elements = chosen.map((c, idx) => {
+    const id = idx + 1;
+    c.node.setAttribute('data-glint-id', String(id));
+    const item = { id, tag: c.tag, text: c.text, inView: c.inView };
+    if (c.role) item.role = c.role;
+    if (c.href) item.href = c.href;
+    if (c.inputType) item.inputType = c.inputType;
+    if (c.placeholder) item.placeholder = c.placeholder;
+    if ((c.tag === 'input' || c.tag === 'textarea') && typeof c.node.value === 'string' && c.node.value) {
+      item.value = c.node.value.slice(0, 60);
+    }
+    return item;
+  });
+
+  const src = document.querySelector('main, article, [role="main"]') || document.body;
+  const excerpt = src
+    ? (src.innerText || src.textContent || '').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 3200)
+    : '';
+
+  return {
+    url: location.href,
+    title: (document.title || '').trim().slice(0, 180),
+    domain: location.hostname.replace(/^www\./, ''),
+    scrollY: Math.round(window.scrollY || 0),
+    scrollHeight: Math.round(document.documentElement.scrollHeight || 0),
+    viewportHeight: Math.round(vh),
+    excerpt,
+    elements,
+  };
+}
+
+// Self-contained on-page M3 spotlight highlighter & safe DOM executor
+function execPageActionFn(act) {
+  const HOST_ID = '__glint_spotlight_host';
+  const SENSITIVE_RE = /passw|cvv|cvc|card.?num|cc-|otp|pin|secret|token/i;
+  const isSensitive = el => {
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+    const t = String(el.getAttribute('type') || '').toLowerCase();
+    if (t === 'password' || t === 'hidden' || t === 'file') return true;
+    const meta = [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label')].filter(Boolean).join(' ');
+    return SENSITIVE_RE.test(meta);
+  };
+  const removeSpot = () => {
+    const old = document.getElementById(HOST_ID);
+    if (old) old.remove();
+  };
+  const showSpot = (el, label, autoHideMs = 7000) => {
+    removeSpot();
+    const host = document.createElement('div');
+    host.id = HOST_ID;
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      @keyframes glintPulse {
+        0%, 100% { box-shadow: 0 0 0 3px rgba(208,188,255,0.9), 0 0 22px rgba(127,207,255,0.45); }
+        50% { box-shadow: 0 0 0 5px rgba(127,207,255,0.95), 0 0 34px rgba(208,188,255,0.65); }
+      }
+      .ring {
+        position: fixed;
+        border-radius: 12px;
+        background: rgba(208, 188, 255, 0.10);
+        border: 2px solid #eaddff;
+        animation: glintPulse 1.5s ease-in-out infinite;
+        transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+      }
+      .badge {
+        position: fixed;
+        max-width: 280px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        background: #211f26;
+        color: #f4eff7;
+        border: 1px solid rgba(208, 188, 255, 0.55);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+        font: 600 12px/1.3 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    `;
+    const ring = document.createElement('div');
+    ring.className = 'ring';
+    const badge = document.createElement('div');
+    badge.className = 'badge';
+    badge.textContent = String(label || 'Здесь').slice(0, 90);
+    root.append(style, ring, badge);
+    document.documentElement.append(host);
+
+    const place = () => {
+      if (!host.isConnected || !el.isConnected) return;
+      const r = el.getBoundingClientRect();
+      const pad = 4;
+      ring.style.left = Math.max(0, r.left - pad) + 'px';
+      ring.style.top = Math.max(0, r.top - pad) + 'px';
+      ring.style.width = Math.max(24, r.width + pad * 2) + 'px';
+      ring.style.height = Math.max(20, r.height + pad * 2) + 'px';
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const bLeft = Math.max(8, Math.min(vw - 290, r.left));
+      const bTop = r.top > 44 ? r.top - 36 : Math.min(vh - 38, r.bottom + 8);
+      badge.style.left = bLeft + 'px';
+      badge.style.top = bTop + 'px';
+    };
+    place();
+    const onScroll = () => place();
+    const cleanup = () => {
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('pointerdown', onDismiss, true);
+      window.removeEventListener('keydown', onKey, true);
+      clearTimeout(timer);
+      removeSpot();
+    };
+    const onDismiss = () => cleanup();
+    const onKey = e => { if (e.key === 'Escape') cleanup(); };
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('pointerdown', onDismiss, true);
+    window.addEventListener('keydown', onKey, true);
+    const timer = setTimeout(cleanup, autoHideMs);
+  };
+
+  const kind = String(act?.action || '');
+  if (kind === 'clear_highlight') {
+    removeSpot();
+    return { ok: true };
+  }
+  if (kind === 'scroll') {
+    const dir = String(act.direction || 'down');
+    const step = Math.round((window.innerHeight || 800) * 0.78);
+    if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
+    else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight || 0, behavior: 'smooth' });
+    else if (dir === 'up') window.scrollBy({ top: -step, behavior: 'smooth' });
+    else window.scrollBy({ top: step, behavior: 'smooth' });
+    return { ok: true, scrollY: Math.round(window.scrollY || 0) };
+  }
+
+  const target = document.querySelector(`[data-glint-id="${Number(act.id)}"]`);
+  if (!target) return { ok: false, error: 'Элемент не найден на странице.' };
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+  if (kind === 'highlight') {
+    showSpot(target, act.label || 'Здесь', 9000);
+    return { ok: true, text: (target.innerText || target.textContent || '').trim().slice(0, 80) };
+  }
+
+  if (kind === 'click') {
+    const text = (target.innerText || target.textContent || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const href = target.tagName === 'A' ? (target.href || '') : '';
+    showSpot(target, act.label || text || 'Нажимаю…', 2600);
+    return new Promise(resolve => {
+      setTimeout(() => {
+        try {
+          if (target.focus) target.focus({ preventScroll: true });
+          target.click();
+          resolve({ ok: true, text, href });
+        } catch (e) {
+          resolve({ ok: false, error: e?.message || 'Не удалось нажать.' });
+        }
+      }, 240);
+    });
+  }
+
+  if (kind === 'type') {
+    if (isSensitive(target)) return { ok: false, error: 'Поля паролей и карт заблокированы для безопасности.' };
+    const val = String(act.text ?? '');
+    showSpot(target, act.label || 'Заполняю поле…', 2600);
+    try {
+      target.focus({ preventScroll: true });
+      if (target.isContentEditable) {
+        target.textContent = val;
+      } else {
+        const proto = target.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(target, val);
+        else target.value = val;
+      }
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+      if (act.submit && target.form) {
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        if (typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
+      }
+      return { ok: true, value: val.slice(0, 80) };
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Не удалось ввести текст.' };
+    }
+  }
+
+  if (kind === 'select') {
+    if (target.tagName !== 'SELECT') return { ok: false, error: 'Элемент не является списком.' };
+    const wanted = String(act.value ?? '').trim().toLowerCase();
+    const opt = [...target.options].find(o => o.value.toLowerCase() === wanted || o.textContent.trim().toLowerCase().includes(wanted));
+    if (!opt) return { ok: false, error: 'Нужный вариант в списке не найден.' };
+    showSpot(target, act.label || opt.textContent.trim(), 2600);
+    target.value = opt.value;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+    target.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ok: true, value: opt.textContent.trim().slice(0, 80) };
+  }
+
+  return { ok: false, error: 'Неподдерживаемое действие.' };
+}
 
 // Keep action.onClicked synchronous when opening chrome.sidePanel (preserves user gesture!)
 // If sidePanel is already open, close it cleanly on the 2nd click!
