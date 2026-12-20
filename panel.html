@@ -3,42 +3,181 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Поиск с GPT</title>
+  <title>Поиск с AI</title>
   <link rel="stylesheet" href="panel.css">
   <script defer src="ui.js"></script>
+  <script defer src="markdown.js"></script>
   <script defer src="panel.js"></script>
 </head>
 <body>
   <header>
-    <div class="brand">ChatGPT</div>
-    <span id="mode" title="Переписка хранится в памяти до закрытия панели">Без истории</span>
-    <div class="actions">
-      <button id="account" hidden title="Аккаунт и лимиты" aria-label="Аккаунт и лимиты" aria-expanded="false">•••</button>
-      <button id="close" title="Закрыть и очистить чат (Esc)" aria-label="Закрыть и очистить чат"></button>
+    <div class="brand">
+      <span id="brandIcon" class="brandIcon"></span>
+      <span class="brandText">Search AI</span>
+      <span class="versionTag">v1.0</span>
     </div>
-    <div id="settings" hidden>
-      <strong>Тариф ChatGPT</strong><small id="email"></small>
-      <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Посмотреть лимиты ↗</a>
-      <button id="logout">Выйти из аккаунта</button>
+    <div class="actions">
+      <button id="providersBtn" class="iconBtn" type="button" title="Провайдеры и настройки" aria-label="Провайдеры и настройки" aria-expanded="false">
+        <span id="providersIcon"></span>
+        <span id="providerDot" class="statusDot" hidden></span>
+      </button>
+      <button id="contextBtn" class="iconBtn" type="button" title="Контекст выдачи (выкл)" aria-label="Учитывать результаты со страницы" aria-pressed="false">
+        <span id="contextIcon"></span>
+        <span id="contextCount" class="miniBadge" hidden></span>
+      </button>
+      <button id="themeBtn" class="iconBtn" type="button" title="Тема оформления" aria-label="Сменить тему"></button>
+      <button id="widthBtn" class="iconBtn" type="button" title="Шире / уже" aria-label="Переключить ширину панели"></button>
+      <button id="newChatBtn" class="iconBtn" type="button" title="Новый чат" aria-label="Новый чат"></button>
+      <button id="closeBtn" class="iconBtn" type="button" title="Свернуть панель (Esc / Alt+G)" aria-label="Свернуть панель"></button>
     </div>
   </header>
-  <section id="options" aria-label="Параметры ответа" hidden>
-    <label>Модель<select id="model" aria-label="Модель"></select></label>
-    <label>Рассуждение<select id="effort" aria-label="Уровень рассуждения"></select></label>
+
+  <section id="controls" aria-label="Провайдер и параметры модели">
+    <div class="providerTabs" role="tablist" aria-label="Провайдер">
+      <button class="providerTab" type="button" role="tab" data-provider="openai" aria-selected="false">
+        <span class="tabDot"></span>
+        <span class="tabIcon"></span>
+        <span>ChatGPT</span>
+      </button>
+      <button class="providerTab" type="button" role="tab" data-provider="anthropic" aria-selected="false">
+        <span class="tabDot"></span>
+        <span class="tabIcon"></span>
+        <span>Claude</span>
+      </button>
+      <button class="providerTab" type="button" role="tab" data-provider="gigachat" aria-selected="false">
+        <span class="tabDot"></span>
+        <span class="tabIcon"></span>
+        <span>GigaChat</span>
+      </button>
+    </div>
+
+    <div id="modelRow" class="modelRow">
+      <label class="compactSelect">
+        <span class="microLabel">MODEL</span>
+        <select id="model" aria-label="Модель" disabled></select>
+      </label>
+      <label class="compactSelect effortCol">
+        <span class="microLabel">EFFORT</span>
+        <select id="effort" aria-label="Уровень рассуждения" disabled></select>
+      </label>
+      <button id="refreshModelsBtn" class="iconBtn smallBtn" type="button" title="Обновить список моделей" aria-label="Обновить список моделей"></button>
+    </div>
   </section>
+
+  <aside id="providersDrawer" aria-label="Подключение провайдеров" hidden>
+    <div class="drawerHead">
+      <div>
+        <span class="microLabel">PROVIDERS &amp; PREFS</span>
+        <h2>Подключения</h2>
+      </div>
+      <button id="drawerCloseBtn" class="iconBtn smallBtn" type="button" aria-label="Закрыть настройки"></button>
+    </div>
+
+    <div class="providerCard" data-card="openai">
+      <div class="cardTop">
+        <div class="cardTitle"><span class="cardIcon"></span><strong>ChatGPT</strong></div>
+        <span class="statePill" id="state-openai">Не подключён</span>
+      </div>
+      <p class="cardHint" id="hint-openai">Sign in with ChatGPT (OAuth PKCE). Используется твой тариф, API-ключ не нужен.</p>
+      <div class="cardActions">
+        <button id="btn-openai-login" class="primaryBtn" type="button">Войти через ChatGPT ↗</button>
+        <a id="link-openai-usage" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Лимиты ↗</a>
+        <button id="btn-openai-logout" class="ghostBtn danger" type="button" hidden>Выйти</button>
+      </div>
+    </div>
+
+    <div class="providerCard" data-card="anthropic">
+      <div class="cardTop">
+        <div class="cardTitle"><span class="cardIcon"></span><strong>Claude</strong></div>
+        <span class="statePill" id="state-anthropic">Не подключён</span>
+      </div>
+      <p class="cardHint" id="hint-anthropic">Anthropic API (Messages + adaptive effort). Ключ шифруется через Windows DPAPI.</p>
+      <div class="fieldStack" id="form-anthropic">
+        <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic">
+        <div class="cardActions">
+          <button id="btn-anthropic-connect" class="primaryBtn" type="button">Подключить</button>
+          <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Взять ключ ↗</a>
+        </div>
+      </div>
+      <div class="cardActions" id="connected-anthropic" hidden>
+        <button id="btn-anthropic-logout" class="ghostBtn danger" type="button">Отключить</button>
+      </div>
+    </div>
+
+    <div class="providerCard" data-card="gigachat">
+      <div class="cardTop">
+        <div class="cardTitle"><span class="cardIcon"></span><strong>GigaChat</strong></div>
+        <span class="statePill" id="state-gigachat">Не подключён</span>
+      </div>
+      <p class="cardHint" id="hint-gigachat">Сбер Studio Authorization Key или <code>client_id:client_secret</code>. OAuth-токен обновляется автоматически.</p>
+      <div class="fieldStack" id="form-gigachat">
+        <select id="input-gigachat-scope" aria-label="Scope GigaChat">
+          <option value="GIGACHAT_API_PERS">GIGACHAT_API_PERS (личный)</option>
+          <option value="GIGACHAT_API_B2B">GIGACHAT_API_B2B (бизнес)</option>
+          <option value="GIGACHAT_API_CORP">GIGACHAT_API_CORP (корп.)</option>
+        </select>
+        <input id="input-gigachat-key" type="password" autocomplete="off" spellcheck="false" placeholder="Authorization Key (Base64)" aria-label="Authorization Key GigaChat">
+        <label class="checkRow">
+          <input id="input-gigachat-insecure" type="checkbox">
+          <span>Пропустить проверку сертификата НУЦ Минцифры</span>
+        </label>
+        <div class="cardActions">
+          <button id="btn-gigachat-connect" class="primaryBtn" type="button">Подключить</button>
+          <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Sber Studio ↗</a>
+        </div>
+      </div>
+      <div class="cardActions" id="connected-gigachat" hidden>
+        <button id="btn-gigachat-logout" class="ghostBtn danger" type="button">Отключить</button>
+      </div>
+    </div>
+
+    <div class="prefsBox">
+      <span class="microLabel">BEHAVIOR</span>
+      <label class="checkRow">
+        <input id="pref-autosend" type="checkbox" checked>
+        <span>Сразу отправлять поисковый запрос при открытии</span>
+      </label>
+      <label class="checkRow">
+        <input id="pref-context" type="checkbox">
+        <span>Прикладывать топ результатов выдачи к вопросу</span>
+      </label>
+    </div>
+  </aside>
+
   <main>
     <section id="thread" aria-label="Сообщения"></section>
-    <div id="status" role="status">Подключаюсь…</div>
+    <div id="status" role="status" hidden>
+      <span class="pxLoader" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span id="statusText">Подключаюсь…</span>
+    </div>
     <section id="problem" hidden>
-      <strong></strong><p></p><div></div>
+      <div class="problemHead">
+        <span class="microLabel">STATUS</span>
+        <strong id="problemTitle"></strong>
+      </div>
+      <p id="problemText"></p>
+      <div id="problemActions" class="problemActions"></div>
     </section>
   </main>
+
+  <button id="scrollDownBtn" type="button" title="К последнему сообщению" aria-label="Прокрутить вниз" hidden></button>
+
   <footer>
-    <div id="composer">
-      <textarea rows="1" maxlength="32000" placeholder="Задать вопрос…" aria-label="Задать уточняющий вопрос" disabled></textarea>
-      <button id="send" disabled aria-label="Отправить"></button>
+    <div id="contextChip" class="contextChip" hidden>
+      <span class="chipDot"></span>
+      <span id="contextChipText">Контекст выдачи подключён</span>
     </div>
-    <div id="usage" hidden>Используется твой <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">тариф ChatGPT ↗</a></div>
+    <div id="composer">
+      <textarea rows="1" maxlength="32000" placeholder="Задать уточняющий вопрос…" aria-label="Задать уточняющий вопрос" disabled></textarea>
+      <button id="send" type="button" disabled aria-label="Отправить"></button>
+    </div>
+    <div id="usageBar">
+      <span id="usageProvider">ChatGPT</span>
+      <span class="sep">·</span>
+      <span id="usageNote">локально · без истории</span>
+      <span class="sep">·</span>
+      <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" id="usageLink">лимиты ↗</a>
+    </div>
   </footer>
 </body>
 </html>
