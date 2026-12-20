@@ -122,6 +122,8 @@ let attachedImages = []; // max 4: { id, mime, data, dataUrl }
 let attachedFiles = [];  // max 3: { id, name, mime, data, text, sizeLabel }
 let cachedTabs = [];
 let pinnedTabId = null;
+let unloading = false;
+let tabSyncTimer = 0;
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -937,19 +939,11 @@ function filterTabsPicker() {
       closePopovers();
       attached = true;
       pinnedTabId = t.active ? null : t.id;
-      if (hostKind === 'overlay') {
-        chrome.runtime.sendMessage({ type: 'glint-attach-tab', tabId: t.id }, res => {
-          if (!res) return;
-          if (res.mode) panelMode = res.mode;
-          if (typeof res.term === 'string') searchTerm = res.term;
-          if (Array.isArray(res.results)) pageResults = res.results;
-          if ('pageContext' in res) pageContext = res.pageContext || null;
-          updateAttachUi();
-          renderGreetingAndSuggestions();
-        });
-      } else {
-        try { source?.postMessage({ type: 'attachTab', tabId: t.id }); } catch {}
-      }
+      chrome.runtime.sendMessage({ type: 'glint-attach-tab', tabId: t.id }, res => {
+        void chrome.runtime.lastError;
+        if (!res) return;
+        applyContextMsg(res);
+      });
     });
     tabPickerList.append(btn);
   }
@@ -1520,12 +1514,12 @@ function stopVoice() {
 
 function startWindowsDictation() {
   if (currentView !== 'chat') setView('chat');
+  inputEl.focus({ preventScroll: true });
   if (winDictating) {
     stopWinDictateVisual();
     run('win_dictate');
     return;
   }
-  inputEl.focus();
   winDictating = true;
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
@@ -1688,6 +1682,34 @@ async function init(msg) {
   run('status', { provider: activeProvider });
 }
 
+function applyContextMsg(msg) {
+  if (!msg) return;
+  if (pinnedTabId && msg.tabId && !msg.pinnedTabId && msg.tabId !== pinnedTabId) {
+    return; // Keep explicitly pinned tab until user detaches/refreshes.
+  }
+  if (msg.pinnedTabId) pinnedTabId = msg.pinnedTabId;
+  if (typeof msg.dark === 'boolean') systemDark = msg.dark;
+  if (msg.mode) panelMode = msg.mode;
+  if (typeof msg.term === 'string') searchTerm = msg.term;
+  if (msg.engine) searchEngine = msg.engine;
+  if (Array.isArray(msg.results)) pageResults = msg.results;
+  if ('pageContext' in msg) pageContext = msg.pageContext || null;
+  applyTheme();
+  updateAttachUi();
+  renderGreetingAndSuggestions();
+}
+
+function fetchContextViaWorker(tabId = null) {
+  try {
+    const payload = { type: 'glint-get-context' };
+    if (Number.isInteger(tabId)) payload.tabId = tabId;
+    chrome.runtime.sendMessage(payload, res => {
+      if (chrome.runtime.lastError || !res) return;
+      applyContextMsg(res);
+    });
+  } catch {}
+}
+
 async function connectToHost() {
   const handleHostMsg = msg => {
     if (!msg) return;
@@ -1702,17 +1724,7 @@ async function connectToHost() {
       applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
       try { source?.postMessage({ type: 'getContext' }); } catch {}
     } else if (msg.type === 'context') {
-      if (pinnedTabId && msg.tabId && !msg.pinnedTabId && msg.tabId !== pinnedTabId) {
-        return; // Keep explicitly pinned tab until user detaches/refreshes.
-      }
-      if (msg.pinnedTabId) pinnedTabId = msg.pinnedTabId;
-      if (typeof msg.dark === 'boolean') systemDark = msg.dark;
-      if (msg.mode) panelMode = msg.mode;
-      if (typeof msg.term === 'string') searchTerm = msg.term;
-      if (msg.engine) searchEngine = msg.engine;
-      if (Array.isArray(msg.results)) pageResults = msg.results;
-      if ('pageContext' in msg) pageContext = msg.pageContext || null;
-      applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
+      applyContextMsg(msg);
     } else if (msg.type === 'closeSelf') {
       window.close();
     } else if (msg.type === 'tabsList') {
@@ -1740,11 +1752,40 @@ async function connectToHost() {
   hostKind = location.hash === '#window' ? 'window' : 'sidepanel';
   document.documentElement.dataset.host = hostKind;
   $('#closeBtn').hidden = true;
-  source = chrome.runtime.connect({ name: 'standalone-panel:' + hostKind });
-  source.onMessage.addListener(handleHostMsg);
-  source.onDisconnect.addListener(() => { void chrome.runtime.lastError; disconnect(); });
 
-  // Resilience: if service worker takes >500ms to reply with init, boot locally and request context.
+  function connectStandalonePort() {
+    if (unloading) return;
+    try {
+      const p = chrome.runtime.connect({ name: 'standalone-panel:' + hostKind });
+      source = p;
+      p.onMessage.addListener(handleHostMsg);
+      p.onDisconnect.addListener(() => {
+        void chrome.runtime.lastError;
+        if (source === p) source = null;
+        if (!unloading) setTimeout(connectStandalonePort, 1000);
+      });
+    } catch {
+      if (!unloading) setTimeout(connectStandalonePort, 1500);
+    }
+  }
+  connectStandalonePort();
+
+  // Direct tab tracking inside extension page — works even after MV3 Service Worker sleeps!
+  chrome.runtime.onMessage.addListener(msg => {
+    if (msg?.type === 'glint-close-sidepanel' && hostKind === 'sidepanel') window.close();
+  });
+  chrome.tabs?.onActivated?.addListener(({ tabId }) => {
+    if (!pinnedTabId) fetchContextViaWorker(tabId);
+  });
+  chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+    if (!tab?.active || pinnedTabId) return;
+    if (changeInfo.status === 'complete' || changeInfo.url || changeInfo.title) {
+      if (tabSyncTimer) clearTimeout(tabSyncTimer);
+      tabSyncTimer = setTimeout(() => { tabSyncTimer = 0; fetchContextViaWorker(tabId); }, 220);
+    }
+  });
+
+  // Resilience: if service worker takes >500ms to reply with init, boot locally and fetch active tab context.
   setTimeout(() => {
     if (!initialized) {
       init({
@@ -1753,7 +1794,7 @@ async function connectToHost() {
         dark: matchMedia('(prefers-color-scheme: dark)').matches,
         hostKind,
       });
-      try { source?.postMessage({ type: 'getContext' }); } catch {}
+      fetchContextViaWorker();
     }
   }, 500);
 }
@@ -1794,14 +1835,11 @@ fileInput.addEventListener('change', () => {
 });
 $('#plusScreenshot').addEventListener('click', () => {
   closePopovers();
-  if (hostKind === 'overlay') {
-    chrome.runtime.sendMessage({ type: 'glint-capture-screenshot' }, res => {
-      if (res?.dataUrl) addImages([res.dataUrl]);
-      else notice('Скриншот недоступен', res?.error || 'Не удалось снять скриншот текущей вкладки.');
-    });
-  } else {
-    try { source?.postMessage({ type: 'captureScreenshot' }); } catch {}
-  }
+  chrome.runtime.sendMessage({ type: 'glint-capture-screenshot' }, res => {
+    const err = chrome.runtime.lastError;
+    if (!err && res?.dataUrl) addImages([res.dataUrl]);
+    else notice('Скриншот недоступен', res?.error || 'Не удалось снять скриншот текущей вкладки.');
+  });
 });
 $('#plusPickTab').addEventListener('click', e => {
   e.stopPropagation();
@@ -1809,11 +1847,27 @@ $('#plusPickTab').addEventListener('click', e => {
   tabPickerPopover.hidden = false;
   tabPickerSearch.value = '';
   tabPickerList.replaceChildren(el('div', 'emptyHint', 'Загружаю вкладки…'));
-  if (hostKind === 'overlay') {
-    chrome.runtime.sendMessage({ type: 'glint-list-tabs' }, res => renderTabsPicker(res?.tabs || []));
-  } else {
-    try { source?.postMessage({ type: 'listTabs' }); } catch {}
-  }
+  chrome.runtime.sendMessage({ type: 'glint-list-tabs' }, res => {
+    if (!chrome.runtime.lastError && Array.isArray(res?.tabs)) {
+      renderTabsPicker(res.tabs);
+      return;
+    }
+    // Direct fallback via chrome.tabs API in standalone mode
+    if (chrome.tabs?.query) {
+      chrome.tabs.query({ lastFocusedWindow: true }).then(tabs => {
+        const clean = tabs
+          .filter(t => t.id && /^https?:\/\//i.test(t.url || ''))
+          .map(t => {
+            let domain = '';
+            try { domain = new URL(t.url).hostname.replace(/^www\./, ''); } catch {}
+            return { id: t.id, title: (t.title || domain || 'Вкладка').slice(0, 90), domain, url: t.url || '', active: !!t.active };
+          });
+        renderTabsPicker(clean);
+      }).catch(() => renderTabsPicker([]));
+    } else {
+      renderTabsPicker([]);
+    }
+  });
   setTimeout(() => tabPickerSearch.focus(), 40);
 });
 tabPickerSearch.addEventListener('input', filterTabsPicker);
@@ -1827,7 +1881,14 @@ $('#plusCheaper').addEventListener('click', () => {
   inputEl.value = 'Найди этот товар или похожие варианты дешевле. Определи название и цену со страницы, предложи более выгодные альтернативы и оформи компактную Markdown-таблицу с прямыми кликабельными ссылками для поиска цены (Яндекс Маркет, Ozon, Wildberries, Google Покупки или профильные площадки для цифровых товаров).';
   submit();
 });
-$('#plusAttach').addEventListener('click', () => { closePopovers(); pinnedTabId = null; attached = true; try { source?.postMessage({ type: 'getContext' }); } catch {} updateAttachUi(); });
+$('#plusAttach').addEventListener('click', () => {
+  closePopovers();
+  pinnedTabId = null;
+  attached = true;
+  if (hostKind === 'overlay') { try { source?.postMessage({ type: 'getContext' }); } catch {} }
+  else fetchContextViaWorker();
+  updateAttachUi();
+});
 $('#plusSettings').addEventListener('click', () => setView('settings'));
 $('#detachBtn').addEventListener('click', () => { attached = false; pinnedTabId = null; updateAttachUi(); });
 
@@ -1916,6 +1977,7 @@ $('#btn-groq-disconnect').addEventListener('click', () => run('voice_config', { 
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 
+voiceBtn.addEventListener('mousedown', e => e.preventDefault());
 voiceBtn.addEventListener('click', toggleVoice);
 sendBtn.addEventListener('click', submit);
 inputEl.addEventListener('input', () => { resizeInput(); syncControls(); if (winDictating) resetWinDictateTimer(); });
@@ -1967,7 +2029,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-window.addEventListener('pagehide', () => { stopVoice(); disconnect(); });
+window.addEventListener('pagehide', () => { unloading = true; stopVoice(); disconnect(); });
 applyTheme();
 applyWidthMenu();
 connectToHost().catch(() => setStatus(true, 'Обнови страницу и открой панель заново.'));

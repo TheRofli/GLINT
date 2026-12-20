@@ -384,6 +384,16 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     setDisplayMode(message.mode);
     return;
   }
+  if (message?.type === 'glint-get-context') {
+    (async () => {
+      const tab = Number.isInteger(message.tabId)
+        ? await chrome.tabs.get(message.tabId).catch(() => null)
+        : await getActiveBrowserTab();
+      const snap = await extractTabSnapshot(tab);
+      reply({ ...snap, tabId: tab?.id || null });
+    })().catch(() => reply(null));
+    return true;
+  }
   if (message?.type === 'glint-list-tabs') {
     (async () => {
       const active = await getActiveBrowserTab();
@@ -411,7 +421,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     (async () => {
       const tab = await getActiveBrowserTab();
       if (!tab?.windowId || isRestrictedUrl(tab?.url)) return reply({ error: 'Открой обычный сайт, чтобы сделать скриншот.' });
-      const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 82 });
+      let dataUrl;
+      try {
+        dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 82 });
+      } catch {
+        dataUrl = await chrome.tabs.captureVisibleTab(null, { format: 'jpeg', quality: 82 });
+      }
       reply({ dataUrl });
     })().catch(() => reply({ error: 'Не удалось снять скриншот текущей вкладки.' }));
     return true;
@@ -427,6 +442,7 @@ chrome.action.onClicked.addListener(tab => {
       for (const port of sidePanelPorts) {
         try { port.postMessage({ type: 'closeSelf' }); } catch {}
       }
+      chrome.runtime.sendMessage({ type: 'glint-close-sidepanel' }).catch(() => {});
       return;
     }
     try {
