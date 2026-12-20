@@ -71,6 +71,19 @@
         .trim()
         .slice(0, 3500);
     }
+    const links = [];
+    const seenLinks = new Set();
+    if (source) {
+      for (const a of source.querySelectorAll('a[href]')) {
+        if (links.length >= 25) break;
+        const href = a.href || '';
+        if (!/^https?:\/\//i.test(href) || seenLinks.has(href)) continue;
+        const text = (a.innerText || a.textContent || a.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+        if (text.length < 3) continue;
+        seenLinks.add(href);
+        links.push({ text, url: href });
+      }
+    }
     return {
       mode: 'page',
       title: (document.title || '').trim().slice(0, 180),
@@ -78,6 +91,7 @@
       domain: location.hostname.replace(/^www\./, ''),
       selection,
       excerpt,
+      links,
     };
   }
 
@@ -148,11 +162,11 @@
   `;
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = 'Открыть / свернуть Glint (Alt+G)';
+  button.title = 'Открыть / свернуть GLINT (Alt+G)';
   button.setAttribute('aria-expanded', 'false');
   const chatDot = document.createElement('span');
   chatDot.className = 'dot';
-  button.append(searchIcon('glintMark', 16), document.createTextNode('Glint'), chatDot);
+  button.append(searchIcon('glintMark', 16), document.createTextNode('GLINT'), chatDot);
   shadow.append(css, button);
 
   let current = null;
@@ -290,7 +304,7 @@
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
-    frame.title = 'Glint — AI-панель';
+    frame.title = 'GLINT — AI-панель';
     frame.allow = 'clipboard-write; microphone';
     frame.referrerPolicy = 'no-referrer';
 

@@ -1,5 +1,5 @@
 'use strict';
-// Local minimal vector icons & Material Design 3 Glint comet mark. Zero CDN.
+// Local minimal vector icons & Relay-inspired Material Design 3 GLINT mark. Zero CDN.
 
 function makeSvg(size, viewBox = '0 0 24 24') {
   const ns = 'http://www.w3.org/2000/svg';
@@ -12,34 +12,29 @@ function makeSvg(size, viewBox = '0 0 24 24') {
 }
 
 function searchIcon(name, size = 18) {
-  // Sleek Material Design 3 Expressive Comet mark matching icon128.png
-  if (name === 'glintMark' || name === 'weaveMark' || name === 'kiteMark' || name === 'velaMark' || name === 'pixelSpark') {
+  // Relay-inspired neo-geometric GLINT mark shared with the composer Send button
+  if (name === 'glintMark' || name === 'curvedSend' || name === 'weaveMark' || name === 'kiteMark' || name === 'velaMark' || name === 'pixelSpark') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
-    const body = document.createElementNS(ns, 'path');
-    body.setAttribute('fill', 'currentColor');
-    body.setAttribute('fill-rule', 'evenodd');
-    body.setAttribute('d', 'M18.8 5.2a4.6 4.6 0 0 0-6.5 0L5.1 18.6c-.2.4.2.8.6.6l13.1-7.5a4.6 4.6 0 0 0 0-6.5Zm-3.2.8c.2 1.5.9 2.2 2.4 2.4-1.5.2-2.2.9-2.4 2.4-.2-1.5-.9-2.2-2.4-2.4 1.5-.2 2.2-.9 2.4-2.4Z');
-    const s1 = document.createElementNS(ns, 'path');
-    s1.setAttribute('d', 'M8.8 4.4 3.4 10.6');
-    s1.setAttribute('stroke', 'currentColor');
-    s1.setAttribute('stroke-width', '1.8');
-    s1.setAttribute('stroke-linecap', 'round');
-    const s2 = document.createElementNS(ns, 'path');
-    s2.setAttribute('d', 'M19.8 14.8 13.6 20.6');
-    s2.setAttribute('stroke', 'currentColor');
-    s2.setAttribute('stroke-width', '1.8');
-    s2.setAttribute('stroke-linecap', 'round');
-    svg.append(body, s1, s2);
-    return svg;
-  }
-
-  // Playful curved M3 send arrow
-  if (name === 'curvedSend') {
-    const { ns, svg } = makeSvg(size, '0 0 24 24');
-    const p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', 'M4.5 19.2c-.8.4-1.5-.4-1.1-1.2l2.7-5.3c.2-.4.2-.9 0-1.3L3.4 6c-.4-.8.3-1.6 1.1-1.2l15.6 6.4c.8.3.8 1.4 0 1.8L4.5 19.2Z');
-    p.setAttribute('fill', 'currentColor');
-    svg.append(p);
+    svg.setAttribute('fill', 'currentColor');
+    const p1 = document.createElementNS(ns, 'rect');
+    p1.setAttribute('x', '4.2');
+    p1.setAttribute('y', '6.2');
+    p1.setAttribute('width', '4.6');
+    p1.setAttribute('height', '11.6');
+    p1.setAttribute('rx', '2.3');
+    p1.setAttribute('transform', 'rotate(25 6.5 12)');
+    const p2 = document.createElementNS(ns, 'rect');
+    p2.setAttribute('x', '10.4');
+    p2.setAttribute('y', '6.2');
+    p2.setAttribute('width', '4.6');
+    p2.setAttribute('height', '11.6');
+    p2.setAttribute('rx', '2.3');
+    p2.setAttribute('transform', 'rotate(25 12.7 12)');
+    const dot = document.createElementNS(ns, 'circle');
+    dot.setAttribute('cx', '18.7');
+    dot.setAttribute('cy', '11.8');
+    dot.setAttribute('r', '2.65');
+    svg.append(p1, p2, dot);
     return svg;
   }
 

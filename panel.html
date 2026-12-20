@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Glint</title>
+  <title>GLINT</title>
   <link rel="stylesheet" href="panel.css">
   <script defer src="ui.js"></script>
   <script defer src="markdown.js"></script>
@@ -13,6 +13,7 @@
   <header>
     <div class="headLeft">
       <button id="backBtn" class="iconBtn m3-layer" type="button" title="Назад" aria-label="Назад" hidden></button>
+      <button id="newChatTopBtn" class="iconBtn m3-layer" type="button" title="Новый чат" aria-label="Новый чат"></button>
       <span id="viewTitle" class="viewTitle" hidden></span>
     </div>
     <div class="headRight">
@@ -71,14 +72,73 @@
   <!-- Tabbed M3 Expressive Settings View -->
   <section id="settingsView" class="subview" aria-label="Настройки" hidden>
     <nav id="settingsTabs" class="m3-tabs" role="tablist" aria-label="Разделы настроек">
-      <button type="button" role="tab" class="m3-tab m3-layer active" data-tab="providers" aria-selected="true">Провайдеры</button>
+      <button type="button" role="tab" class="m3-tab m3-layer active" data-tab="general" aria-selected="true">Общие</button>
       <button type="button" role="tab" class="m3-tab m3-layer" data-tab="models" aria-selected="false">Модели</button>
       <button type="button" role="tab" class="m3-tab m3-layer" data-tab="voice" aria-selected="false">Голос</button>
-      <button type="button" role="tab" class="m3-tab m3-layer" data-tab="general" aria-selected="false">Общие</button>
+      <button type="button" role="tab" class="m3-tab m3-layer" data-tab="providers" aria-selected="false">Провайдеры</button>
     </nav>
 
-    <!-- Tab 1: Providers -->
-    <div id="tab-providers" class="tabPane" role="tabpanel">
+    <!-- Tab 1: General (default) -->
+    <div id="tab-general" class="tabPane" role="tabpanel">
+      <div class="prefsBox">
+        <div class="prefField">
+          <span class="mpLabel">Тема оформления</span>
+          <div class="segmentedRow" id="themeSegGroup" role="group" aria-label="Тема оформления">
+            <button type="button" class="segBtn m3-layer" data-theme-val="dark">Тёмная</button>
+            <button type="button" class="segBtn m3-layer" data-theme-val="light">Светлая</button>
+            <button type="button" class="segBtn m3-layer" data-theme-val="auto">Авто</button>
+          </div>
+        </div>
+        <div class="prefField">
+          <span class="mpLabel">Ширина панели</span>
+          <div class="segmentedRow" id="widthSegGroup" role="group" aria-label="Ширина панели">
+            <button type="button" class="segBtn m3-layer" data-width-val="normal">Обычная</button>
+            <button type="button" class="segBtn m3-layer" data-width-val="wide">Широкая</button>
+          </div>
+        </div>
+        <div class="menuSep"></div>
+        <label class="switchRow">
+          <span>Сразу отправлять поисковый запрос</span>
+          <span class="m3-switch">
+            <input id="pref-autosend" type="checkbox" checked>
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
+        </label>
+        <label class="switchRow">
+          <span>Прикладывать открытую страницу</span>
+          <span class="m3-switch">
+            <input id="pref-context" type="checkbox" checked>
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Tab 2: Models Visibility Manager -->
+    <div id="tab-models" class="tabPane" role="tabpanel" hidden>
+      <div class="presetBar">
+        <button id="modelsPresetTop3" class="presetChip m3-layer" type="button">Топ-3</button>
+        <button id="modelsPresetAll" class="presetChip m3-layer" type="button">Показать все</button>
+        <button id="modelsPresetActive" class="presetChip m3-layer" type="button">Только активная</button>
+      </div>
+      <div id="modelsManageList" class="settingsGroup"></div>
+      <p id="modelsEmptyHint" class="emptyHint" hidden>Сначала подключи провайдера, чтобы управлять списком моделей.</p>
+    </div>
+
+    <!-- Tab 3: Voice Input (coming soon, zero extra installs) -->
+    <div id="tab-voice" class="tabPane" role="tabpanel" hidden>
+      <div class="comingSoonCard">
+        <div class="cardTop">
+          <div class="cardTitle"><span class="cardIcon" id="voiceSoonIcon"></span><strong>Голосовой ввод</strong></div>
+          <span class="soonPill">Скоро</span>
+        </div>
+        <p class="cardHint">Встроенный голосовой ввод без дополнительных установок скоро появится. Сейчас кнопка микрофона в чате временно выключена.</p>
+      </div>
+      <div id="voiceOptions" class="voiceOptions" aria-disabled="true"></div>
+    </div>
+
+    <!-- Tab 4: Providers -->
+    <div id="tab-providers" class="tabPane" role="tabpanel" hidden>
       <div class="settingsGroup">
         <div class="providerCard" data-card="openai">
           <div class="cardTop">
@@ -117,7 +177,7 @@
             <div class="cardTitle"><span class="cardIcon"></span><strong>Gemini</strong></div>
             <span class="statePill" id="state-gemini">Не подключён</span>
           </div>
-          <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking, живой стрим и голос.</p>
+          <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking и живой стрим.</p>
           <div class="fieldStack" id="form-gemini">
             <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini">
             <div class="cardActions">
@@ -161,59 +221,6 @@
             <button id="btn-gigachat-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
           </div>
         </div>
-      </div>
-    </div>
-
-    <!-- Tab 2: Models Visibility Manager -->
-    <div id="tab-models" class="tabPane" role="tabpanel" hidden>
-      <div class="presetBar">
-        <button id="modelsPresetTop3" class="presetChip m3-layer" type="button">Топ-3</button>
-        <button id="modelsPresetAll" class="presetChip m3-layer" type="button">Показать все</button>
-        <button id="modelsPresetActive" class="presetChip m3-layer" type="button">Только активная</button>
-      </div>
-      <div id="modelsManageList" class="settingsGroup"></div>
-      <p id="modelsEmptyHint" class="emptyHint" hidden>Сначала подключи провайдера, чтобы управлять списком моделей.</p>
-    </div>
-
-    <!-- Tab 3: Voice Input -->
-    <div id="tab-voice" class="tabPane" role="tabpanel" hidden>
-      <div id="voiceOptions" class="voiceOptions" role="radiogroup" aria-label="Источник голосового ввода"></div>
-      <p class="tabNote">При выборе подписки запись отправляется через защищённый локальный мост Windows. Если тариф отклонит аудио-запрос, можно в один клик переключиться на браузер.</p>
-    </div>
-
-    <!-- Tab 4: General -->
-    <div id="tab-general" class="tabPane" role="tabpanel" hidden>
-      <div class="prefsBox">
-        <div class="prefField">
-          <span class="mpLabel">Тема оформления</span>
-          <div class="segmentedRow" id="themeSegGroup" role="group" aria-label="Тема оформления">
-            <button type="button" class="segBtn m3-layer" data-theme-val="dark">Тёмная</button>
-            <button type="button" class="segBtn m3-layer" data-theme-val="light">Светлая</button>
-            <button type="button" class="segBtn m3-layer" data-theme-val="auto">Авто</button>
-          </div>
-        </div>
-        <div class="prefField">
-          <span class="mpLabel">Ширина панели</span>
-          <div class="segmentedRow" id="widthSegGroup" role="group" aria-label="Ширина панели">
-            <button type="button" class="segBtn m3-layer" data-width-val="normal">Обычная</button>
-            <button type="button" class="segBtn m3-layer" data-width-val="wide">Широкая</button>
-          </div>
-        </div>
-        <div class="menuSep"></div>
-        <label class="switchRow">
-          <span>Сразу отправлять поисковый запрос</span>
-          <span class="m3-switch">
-            <input id="pref-autosend" type="checkbox" checked>
-            <span class="m3-track"><span class="m3-handle"></span></span>
-          </span>
-        </label>
-        <label class="switchRow">
-          <span>Прикладывать открытую страницу</span>
-          <span class="m3-switch">
-            <input id="pref-context" type="checkbox" checked>
-            <span class="m3-track"><span class="m3-handle"></span></span>
-          </span>
-        </label>
       </div>
     </div>
   </section>
@@ -300,6 +307,16 @@
         <button id="detachBtn" class="attachClose m3-layer" type="button" title="Убрать страницу" aria-label="Убрать контекст страницы"></button>
       </div>
 
+      <div id="composerWave" class="composerWave" aria-hidden="true" hidden>
+        <div class="m3-wavy">
+          <div class="m3-wave-clip">
+            <svg class="m3-wave-svg" viewBox="0 0 200 12" preserveAspectRatio="none">
+              <path d="M0 6 Q10 1 20 6 T40 6 T60 6 T80 6 T100 6 T120 6 T140 6 T160 6 T180 6 T200 6" />
+            </svg>
+          </div>
+        </div>
+      </div>
+
       <textarea id="promptInput" rows="1" maxlength="32000" placeholder="Спросите о чём угодно" aria-label="Спросите о чём угодно"></textarea>
 
       <div class="composerBar">
@@ -309,7 +326,7 @@
             <span id="modelPillLogo" class="mpPillLogo" hidden></span>
             <span id="modelPillLabel">Модели</span>
           </button>
-          <button id="voiceBtn" class="circleBtn m3-layer" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"></button>
+          <button id="voiceBtn" class="circleBtn comingSoon" type="button" disabled aria-disabled="true" title="Голосовой ввод — скоро появится" aria-label="Голосовой ввод — скоро появится"></button>
           <button id="send" class="sendBlob m3-layer" type="button" title="Отправить" aria-label="Отправить"></button>
         </div>
       </div>

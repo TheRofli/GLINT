@@ -49,6 +49,8 @@ const attachBar = $('#attachBar');
 const attachIconEl = $('#attachIcon');
 const attachTitleEl = $('#attachTitle');
 const inputEl = $('#promptInput');
+const composerWave = $('#composerWave');
+const newChatTopBtn = $('#newChatTopBtn');
 const voiceBtn = $('#voiceBtn');
 const sendBtn = $('#send');
 const scrollDownBtn = $('#scrollDownBtn');
@@ -59,7 +61,7 @@ let wire = null;
 let busy = '';
 let initialized = false;
 let currentView = 'chat';
-let settingsTab = 'providers';
+let settingsTab = 'general';
 let hiddenModels = new Set();
 let pending = '';
 let panelMode = 'page';
@@ -110,7 +112,9 @@ function el(tag, cls, text) {
 
 // Immediately hydrate icons
 $('#backBtn').append(searchIcon('back', 18));
+newChatTopBtn.append(searchIcon('plus', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
+$('#voiceSoonIcon').append(searchIcon('mic', 17));
 $('#closeBtn').append(searchIcon('close', 17));
 $('#detachBtn').append(searchIcon('close', 14));
 $('#plusBtn').append(searchIcon('plus', 19));
@@ -231,16 +235,27 @@ function updateAttachUi() {
 
 function buildSystemPrompt() {
   if (!attached) return '';
+  const formatRule = [
+    'Оформление ответа (Markdown):',
+    '- Отвечай по делу на русском языке, опираясь только на переданный контекст.',
+    '- Используй понятную структуру: короткие заголовки, списки и жирные акценты на главном.',
+    '- Если перечисляешь или сравниваешь 3+ позиции (товары, цены, скидки, параметры, рейтинги) — оформляй их компактной Markdown-таблицей.',
+    '- Когда уместно, добавляй кликабельные Markdown-ссылки [название](url) строго из переданных ссылок/URL.',
+  ].join('\n');
   if (panelMode === 'page' && pageContext) {
     const lines = [`Страница: «${pageContext.title || 'без названия'}» (${pageContext.url || ''}).`];
     if (pageContext.selection) lines.push('Выделенный фрагмент:\n' + pageContext.selection);
     if (pageContext.excerpt) lines.push('Текст страницы:\n' + pageContext.excerpt);
-    lines.push('Отвечай кратко и по делу на русском языке, опираясь на контекст страницы.');
+    if (Array.isArray(pageContext.links) && pageContext.links.length) {
+      lines.push('Ссылки со страницы:\n' + pageContext.links.slice(0, 20).map(l => `- ${l.text}: ${l.url}`).join('\n'));
+    }
+    lines.push(formatRule);
     return lines.join('\n\n');
   }
   if (panelMode === 'search' && pageResults.length) {
     const lines = [`Запрос в ${searchEngine === 'google' ? 'Google' : 'Яндексе'}: «${searchTerm}».`];
-    pageResults.forEach((r, i) => lines.push(`${i + 1}. ${r.title}${r.domain ? ` (${r.domain})` : ''}${r.snippet ? ' — ' + r.snippet : ''}`));
+    pageResults.forEach((r, i) => lines.push(`${i + 1}. ${r.title}${r.domain ? ` (${r.domain})` : ''}${r.url ? ` — ${r.url}` : ''}${r.snippet ? ' — ' + r.snippet : ''}`));
+    lines.push('', formatRule);
     return lines.join('\n');
   }
   return '';
@@ -273,8 +288,8 @@ function openModelPopover(forcePage) {
 }
 
 function setSettingsTab(tab) {
-  const valid = ['providers', 'models', 'voice', 'general'];
-  settingsTab = valid.includes(tab) ? tab : 'providers';
+  const valid = ['general', 'models', 'voice', 'providers'];
+  settingsTab = valid.includes(tab) ? tab : 'general';
   $$('#settingsTabs .m3-tab').forEach(btn => {
     const active = btn.dataset.tab === settingsTab;
     btn.classList.toggle('active', active);
@@ -296,6 +311,7 @@ function setView(view, tab) {
   historyView.hidden = view !== 'history';
   settingsView.hidden = view !== 'settings';
   backBtn.hidden = view === 'chat';
+  newChatTopBtn.hidden = view !== 'chat';
   viewTitleEl.hidden = view === 'chat';
   viewTitleEl.textContent = view === 'history' ? 'История' : (view === 'settings' ? 'Настройки' : '');
   $('#composerFooter').hidden = view !== 'chat';
@@ -522,28 +538,18 @@ function renderVoiceOptions() {
   const wrap = $('#voiceOptions');
   wrap.replaceChildren();
   const defs = [
-    ['auto', 'Авто (из подписки)', 'Использует активный ChatGPT или Gemini, иначе браузер', true, anyConnected() ? 'Авто' : 'Браузер'],
-    ['openai', 'ChatGPT (аудио)', 'Использует Responses API / аудио-эндпоинт твоей подписки', !!providersState.openai?.connected, providersState.openai?.connected ? 'Подключён' : 'Не подключён'],
-    ['gemini', 'Gemini 2.5 Flash', 'Встроенное распознавание речи через Gemini API', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Не подключён'],
-    ['browser', 'Браузер (Web Speech)', 'Встроенное распознавание без расхода токенов', true, 'Встроен'],
+    ['Авто', 'Автоматически подберёт доступный голосовой ввод без установок'],
+    ['Браузер (Web Speech)', 'Распознавание силами браузера — появится в ближайшем обновлении'],
+    ['Gemini Audio', 'Опциональная транскрибация через подключённый Gemini API'],
   ];
-  for (const [id, title, sub, enabled, badge] of defs) {
-    const btn = el('button', 'voiceOptionCard m3-layer' + (voiceProvider === id ? ' active' : ''));
-    btn.type = 'button';
-    btn.disabled = !enabled;
-    btn.setAttribute('role', 'radio');
-    btn.setAttribute('aria-checked', String(voiceProvider === id));
+  for (const [title, sub] of defs) {
+    const card = el('button', 'voiceOptionCard');
+    card.type = 'button';
+    card.disabled = true;
     const txt = el('span', 'voiceOptText');
     txt.append(el('span', 'voiceOptTitle', title), el('span', 'voiceOptSub', sub));
-    const pill = el('span', 'statePill' + (enabled && (id === 'openai' || id === 'gemini') ? ' ok' : ''), badge);
-    btn.append(txt, pill);
-    btn.addEventListener('click', () => {
-      if (!enabled) return;
-      voiceProvider = id;
-      chrome.storage.local.set({ voiceProvider }).catch(() => {});
-      renderVoiceOptions();
-    });
-    wrap.append(btn);
+    card.append(txt, el('span', 'soonPill', 'Скоро'));
+    wrap.append(card);
   }
 }
 
@@ -975,16 +981,9 @@ function fail(code) {
   finishDraft(false);
   const actions = [];
   const st = getCurrentProviderState();
-  if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings'), 'sliders', true]);
+  if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings', 'providers'), 'sliders', true]);
   if (code === 'voice_unavailable') {
-    actions.push(['Использовать браузер', () => {
-      voiceProvider = 'browser';
-      chrome.storage.local.set({ voiceProvider }).catch(() => {});
-      problemEl.hidden = true;
-      if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
-      syncControls();
-    }, 'mic', true]);
-    actions.push(['Настройки голоса', () => setView('settings', 'voice'), 'sliders', false]);
+    actions.push(['Голос', () => setView('settings', 'voice'), 'mic', true]);
   } else if (st.connected && pending) {
     actions.push(['Повторить', ask, 'retry', !actions.length]);
     actions.push(['Изменить', () => { inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus(); }, 'edit', false]);
@@ -1042,16 +1041,23 @@ function run(op, data = {}) {
   problemEl.hidden = true;
   syncControls();
   if (op !== 'status') {
-    const labels = {
-      login: 'Заверши вход в браузере…',
-      connect: 'Проверяю ключ…',
-      models: 'Обновляю модели…',
-      logout: 'Отключаю…',
-      transcribe: 'Распознаю голос…',
-      ask: '',
-    };
-    setStatus(true, labels[op] !== undefined ? labels[op] : 'Работаю…');
-    if (op === 'ask') scrollBottom();
+    if (op === 'transcribe') {
+      inputEl.hidden = true;
+      composerWave.hidden = false;
+      setStatus(false);
+    } else {
+      inputEl.hidden = false;
+      composerWave.hidden = true;
+      const labels = {
+        login: 'Заверши вход в браузере…',
+        connect: 'Проверяю ключ…',
+        models: 'Обновляю модели…',
+        logout: 'Отключаю…',
+        ask: '',
+      };
+      setStatus(true, labels[op] !== undefined ? labels[op] : 'Работаю…');
+      if (op === 'ask') scrollBottom();
+    }
   }
 
   try {
@@ -1143,9 +1149,8 @@ function resolveVoiceProvider() {
 
 function stopVoice() {
   recording = false;
-  voiceBtn.classList.remove('recording');
-  voiceBtn.setAttribute('aria-pressed', 'false');
-  voiceBtn.replaceChildren(searchIcon('mic', 17));
+  inputEl.hidden = false;
+  composerWave.hidden = true;
   try { recognition?.stop(); } catch {}
   try { if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch {}
   if (mediaStream) {
@@ -1154,75 +1159,8 @@ function stopVoice() {
   }
 }
 
-async function startVoiceViaProvider(provider) {
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-    return startBrowserSpeech();
-  }
-  try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch {
-    notice('Нет доступа к микрофону', 'Разреши микрофон для этой вкладки и попробуй ещё раз.');
-    return;
-  }
-  audioChunks = [];
-  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-  mediaRecorder = new MediaRecorder(mediaStream, { mimeType: mime });
-  mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
-  mediaRecorder.onstop = () => {
-    const blob = new Blob(audioChunks, { type: mime });
-    audioChunks = [];
-    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
-    if (!blob.size) return;
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = String(reader.result || '');
-      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-      if (!b64) return;
-      const packet = { provider, audio_b64: b64, mime: mime.split(';')[0] };
-      if (provider === 'openai') packet.model = getModelAndEffortFor('openai').model?.id || '';
-      run('transcribe', packet);
-    };
-    reader.readAsDataURL(blob);
-  };
-  recording = true;
-  voiceBtn.classList.add('recording');
-  voiceBtn.setAttribute('aria-pressed', 'true');
-  voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  mediaRecorder.start();
-}
-
-function startBrowserSpeech() {
-  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Speech) {
-    notice('Голосовой ввод недоступен', 'Выбери провайдера (ChatGPT или Gemini) в настройках голосового ввода.');
-    return;
-  }
-  const baseText = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
-  recognition = new Speech();
-  recognition.lang = 'ru-RU';
-  recognition.interimResults = true;
-  recognition.continuous = false;
-  recognition.onresult = ev => {
-    let text = '';
-    for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
-    inputEl.value = baseText + text;
-    resizeInput();
-    syncControls();
-  };
-  recognition.onerror = () => stopVoice();
-  recognition.onend = () => stopVoice();
-  recording = true;
-  voiceBtn.classList.add('recording');
-  voiceBtn.setAttribute('aria-pressed', 'true');
-  voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  try { recognition.start(); } catch { stopVoice(); }
-}
-
 function toggleVoice() {
-  if (recording) return stopVoice();
-  const vp = resolveVoiceProvider();
-  if (vp === 'browser') startBrowserSpeech();
-  else startVoiceViaProvider(vp);
+  // Voice input is intentionally disabled ("coming soon") with zero extra installs.
 }
 
 async function loadPrefs() {
@@ -1292,6 +1230,7 @@ async function connectToHost() {
 
 // Event wiring
 backBtn.addEventListener('click', () => setView('chat'));
+newChatTopBtn.addEventListener('click', newChat);
 $('#closeBtn').addEventListener('click', hidePanel);
 menuBtn.addEventListener('click', e => {
   e.stopPropagation();
@@ -1370,7 +1309,6 @@ $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provid
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 
-voiceBtn.addEventListener('click', toggleVoice);
 sendBtn.addEventListener('click', submit);
 inputEl.addEventListener('input', () => { resizeInput(); syncControls(); });
 chatView.addEventListener('scroll', () => { scrollDownBtn.hidden = currentView !== 'chat' || isNearBottom(180); });

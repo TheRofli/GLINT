@@ -361,9 +361,9 @@ def authorize_openai(vault):
             ok = isinstance(result, tuple)
             title = 'Вход выполнен' if ok else 'Вход не завершён'
             subtitle = (
-                'Закрой эту вкладку и вернись в боковую панель Glint.'
+                'Закрой эту вкладку и вернись в боковую панель GLINT.'
                 if ok
-                else 'Попробуй ещё раз из боковой панели Glint.'
+                else 'Попробуй ещё раз из боковой панели GLINT.'
             )
             icon_bg = '#4F378B' if ok else 'rgba(242,184,181,.16)'
             icon_color = '#EADDFF' if ok else '#F2B8B5'
@@ -374,7 +374,7 @@ def authorize_openai(vault):
             )
             body = (
                 '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                '<title>Glint</title>'
+                '<title>GLINT</title>'
                 '<style>'
                 '*{box-sizing:border-box}'
                 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;'
@@ -390,7 +390,7 @@ def authorize_openai(vault):
                 '<div class="badge">' + icon_svg + '</div>'
                 '<h1>' + title + '</h1>'
                 '<p>' + subtitle + '</p>'
-                '<div class="brand">Glint</div>'
+                '<div class="brand">GLINT</div>'
                 '</div></html>'
             ).encode('utf-8')
             self.send_response(200)
@@ -419,7 +419,7 @@ def authorize_openai(vault):
             scope='openid profile email offline_access resource.invoke ' + SCOPE,
         )
         if not client:
-            args['agent_name_hint'] = 'Glint'
+            args['agent_name_hint'] = 'GLINT'
         os.startfile(AUTH + '/api/accounts/authorize?' + urlencode(args))
         deadline = time.monotonic() + 300
         while not server.result and time.monotonic() < deadline:
