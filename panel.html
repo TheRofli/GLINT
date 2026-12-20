@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Weave</title>
+  <title>Glint</title>
   <link rel="stylesheet" href="panel.css">
   <script defer src="ui.js"></script>
   <script defer src="markdown.js"></script>
@@ -42,7 +42,7 @@
 
     <section id="thread" aria-label="Сообщения"></section>
 
-    <!-- M3 Expressive Wavy Linear Progress Indicator (Screenshot 6) -->
+    <!-- Pure M3 Expressive Wavy Linear Progress Indicator (no trailing straight track) -->
     <div id="status" role="status" hidden>
       <div class="m3-wavy" aria-hidden="true">
         <div class="m3-wave-clip">
@@ -50,9 +50,8 @@
             <path d="M0 6 Q10 1 20 6 T40 6 T60 6 T80 6 T100 6 T120 6 T140 6 T160 6 T180 6 T200 6" />
           </svg>
         </div>
-        <div class="m3-wave-track"><i></i></div>
       </div>
-      <span id="statusText" class="wavyLabel">Думаю…</span>
+      <span id="statusText" class="wavyLabel" hidden></span>
     </div>
 
     <section id="problem" hidden>
@@ -69,116 +68,153 @@
     <button id="clearHistoryBtn" class="ghostBtn danger m3-layer" type="button" hidden>Очистить историю</button>
   </section>
 
-  <!-- Settings / Providers Subview -->
-  <section id="settingsView" class="subview" aria-label="Подключения и настройки" hidden>
-    <div class="settingsGroup">
-      <div class="providerCard" data-card="openai">
-        <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon"></span><strong>ChatGPT</strong></div>
-          <span class="statePill" id="state-openai">Не подключён</span>
-        </div>
-        <p class="cardHint" id="hint-openai">Sign in with ChatGPT (OAuth). Используется твой тариф, ключ не нужен.</p>
-        <div class="cardActions">
-          <button id="btn-openai-login" class="primaryBtn m3-layer" type="button">Войти через браузер ↗</button>
-          <a id="link-openai-usage" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Лимиты ↗</a>
-          <button id="btn-openai-logout" class="ghostBtn danger m3-layer" type="button" hidden>Выйти</button>
-        </div>
-      </div>
+  <!-- Tabbed M3 Expressive Settings View -->
+  <section id="settingsView" class="subview" aria-label="Настройки" hidden>
+    <nav id="settingsTabs" class="m3-tabs" role="tablist" aria-label="Разделы настроек">
+      <button type="button" role="tab" class="m3-tab m3-layer active" data-tab="providers" aria-selected="true">Провайдеры</button>
+      <button type="button" role="tab" class="m3-tab m3-layer" data-tab="models" aria-selected="false">Модели</button>
+      <button type="button" role="tab" class="m3-tab m3-layer" data-tab="voice" aria-selected="false">Голос</button>
+      <button type="button" role="tab" class="m3-tab m3-layer" data-tab="general" aria-selected="false">Общие</button>
+    </nav>
 
-      <div class="providerCard" data-card="anthropic">
-        <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon"></span><strong>Claude</strong></div>
-          <span class="statePill" id="state-anthropic">Не подключён</span>
-        </div>
-        <p class="cardHint" id="hint-anthropic">Anthropic API. Ключ шифруется локально через Windows DPAPI.</p>
-        <div class="fieldStack" id="form-anthropic">
-          <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic">
+    <!-- Tab 1: Providers -->
+    <div id="tab-providers" class="tabPane" role="tabpanel">
+      <div class="settingsGroup">
+        <div class="providerCard" data-card="openai">
+          <div class="cardTop">
+            <div class="cardTitle"><span class="cardIcon"></span><strong>ChatGPT</strong></div>
+            <span class="statePill" id="state-openai">Не подключён</span>
+          </div>
+          <p class="cardHint" id="hint-openai">Sign in with ChatGPT (OAuth). Используется твой тариф, ключ не нужен.</p>
           <div class="cardActions">
-            <button id="btn-anthropic-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
-            <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Открыть Console ↗</a>
+            <button id="btn-openai-login" class="primaryBtn m3-layer" type="button">Войти через браузер ↗</button>
+            <a id="link-openai-usage" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Лимиты ↗</a>
+            <button id="btn-openai-logout" class="ghostBtn danger m3-layer" type="button" hidden>Выйти</button>
           </div>
         </div>
-        <div class="cardActions" id="connected-anthropic" hidden>
-          <a class="ghostLink" href="https://console.anthropic.com/settings/billing" target="_blank" rel="noopener noreferrer">Биллинг ↗</a>
-          <button id="btn-anthropic-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
-        </div>
-      </div>
 
-      <div class="providerCard" data-card="gemini">
-        <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon"></span><strong>Gemini</strong></div>
-          <span class="statePill" id="state-gemini">Не подключён</span>
-        </div>
-        <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking, живой стрим и голос.</p>
-        <div class="fieldStack" id="form-gemini">
-          <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini">
-          <div class="cardActions">
-            <button id="btn-gemini-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
-            <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">AI Studio ↗</a>
+        <div class="providerCard" data-card="anthropic">
+          <div class="cardTop">
+            <div class="cardTitle"><span class="cardIcon"></span><strong>Claude</strong></div>
+            <span class="statePill" id="state-anthropic">Не подключён</span>
+          </div>
+          <p class="cardHint" id="hint-anthropic">Anthropic API. Ключ шифруется локально через Windows DPAPI.</p>
+          <div class="fieldStack" id="form-anthropic">
+            <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic">
+            <div class="cardActions">
+              <button id="btn-anthropic-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+              <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Открыть Console ↗</a>
+            </div>
+          </div>
+          <div class="cardActions" id="connected-anthropic" hidden>
+            <a class="ghostLink" href="https://console.anthropic.com/settings/billing" target="_blank" rel="noopener noreferrer">Биллинг ↗</a>
+            <button id="btn-anthropic-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
           </div>
         </div>
-        <div class="cardActions" id="connected-gemini" hidden>
-          <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Ключи ↗</a>
-          <button id="btn-gemini-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
-        </div>
-      </div>
 
-      <div class="providerCard" data-card="gigachat">
-        <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon"></span><strong>GigaChat</strong></div>
-          <span class="statePill" id="state-gigachat">Не подключён</span>
-        </div>
-        <p class="cardHint" id="hint-gigachat">Authorization Key или <code>client_id:client_secret</code> из Сбер Studio.</p>
-        <div class="fieldStack" id="form-gigachat">
-          <select id="input-gigachat-scope" aria-label="Scope GigaChat">
-            <option value="GIGACHAT_API_PERS">GIGACHAT_API_PERS (личный)</option>
-            <option value="GIGACHAT_API_B2B">GIGACHAT_API_B2B (бизнес)</option>
-            <option value="GIGACHAT_API_CORP">GIGACHAT_API_CORP (корп.)</option>
-          </select>
-          <input id="input-gigachat-key" type="password" autocomplete="off" spellcheck="false" placeholder="Authorization Key (Base64)" aria-label="Authorization Key GigaChat">
-          <label class="switchRow">
-            <span>Пропустить проверку сертификата НУЦ</span>
-            <span class="m3-switch">
-              <input id="input-gigachat-insecure" type="checkbox">
-              <span class="m3-track"><span class="m3-handle"></span></span>
-            </span>
-          </label>
-          <div class="cardActions">
-            <button id="btn-gigachat-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
-            <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Sber Studio ↗</a>
+        <div class="providerCard" data-card="gemini">
+          <div class="cardTop">
+            <div class="cardTitle"><span class="cardIcon"></span><strong>Gemini</strong></div>
+            <span class="statePill" id="state-gemini">Не подключён</span>
+          </div>
+          <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking, живой стрим и голос.</p>
+          <div class="fieldStack" id="form-gemini">
+            <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini">
+            <div class="cardActions">
+              <button id="btn-gemini-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+              <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">AI Studio ↗</a>
+            </div>
+          </div>
+          <div class="cardActions" id="connected-gemini" hidden>
+            <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Ключи ↗</a>
+            <button id="btn-gemini-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
           </div>
         </div>
-        <div class="cardActions" id="connected-gigachat" hidden>
-          <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Кабинет ↗</a>
-          <button id="btn-gigachat-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+
+        <div class="providerCard" data-card="gigachat">
+          <div class="cardTop">
+            <div class="cardTitle"><span class="cardIcon"></span><strong>GigaChat</strong></div>
+            <span class="statePill" id="state-gigachat">Не подключён</span>
+          </div>
+          <p class="cardHint" id="hint-gigachat">Authorization Key или <code>client_id:client_secret</code> из Сбер Studio.</p>
+          <div class="fieldStack" id="form-gigachat">
+            <select id="input-gigachat-scope" aria-label="Scope GigaChat">
+              <option value="GIGACHAT_API_PERS">GIGACHAT_API_PERS (личный)</option>
+              <option value="GIGACHAT_API_B2B">GIGACHAT_API_B2B (бизнес)</option>
+              <option value="GIGACHAT_API_CORP">GIGACHAT_API_CORP (корп.)</option>
+            </select>
+            <input id="input-gigachat-key" type="password" autocomplete="off" spellcheck="false" placeholder="Authorization Key (Base64)" aria-label="Authorization Key GigaChat">
+            <label class="switchRow">
+              <span>Пропустить проверку сертификата НУЦ</span>
+              <span class="m3-switch">
+                <input id="input-gigachat-insecure" type="checkbox">
+                <span class="m3-track"><span class="m3-handle"></span></span>
+              </span>
+            </label>
+            <div class="cardActions">
+              <button id="btn-gigachat-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+              <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Sber Studio ↗</a>
+            </div>
+          </div>
+          <div class="cardActions" id="connected-gigachat" hidden>
+            <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Кабинет ↗</a>
+            <button id="btn-gigachat-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <div class="prefsBox">
-      <div class="prefField">
-        <label class="mpLabel" for="pref-voice">Голосовой ввод</label>
-        <select id="pref-voice" aria-label="Провайдер голосового ввода">
-          <option value="auto">Авто (из подписки)</option>
-          <option value="openai">ChatGPT (Whisper / Transcribe)</option>
-          <option value="gemini">Gemini (2.5 Flash Audio)</option>
-          <option value="browser">Браузер (Web Speech)</option>
-        </select>
+    <!-- Tab 2: Models Visibility Manager -->
+    <div id="tab-models" class="tabPane" role="tabpanel" hidden>
+      <div class="presetBar">
+        <button id="modelsPresetTop3" class="presetChip m3-layer" type="button">Топ-3</button>
+        <button id="modelsPresetAll" class="presetChip m3-layer" type="button">Показать все</button>
+        <button id="modelsPresetActive" class="presetChip m3-layer" type="button">Только активная</button>
       </div>
-      <label class="switchRow">
-        <span>Сразу отправлять поисковый запрос</span>
-        <span class="m3-switch">
-          <input id="pref-autosend" type="checkbox" checked>
-          <span class="m3-track"><span class="m3-handle"></span></span>
-        </span>
-      </label>
-      <label class="switchRow">
-        <span>Прикладывать открытую страницу</span>
-        <span class="m3-switch">
-          <input id="pref-context" type="checkbox" checked>
-          <span class="m3-track"><span class="m3-handle"></span></span>
-        </span>
-      </label>
+      <div id="modelsManageList" class="settingsGroup"></div>
+      <p id="modelsEmptyHint" class="emptyHint" hidden>Сначала подключи провайдера, чтобы управлять списком моделей.</p>
+    </div>
+
+    <!-- Tab 3: Voice Input -->
+    <div id="tab-voice" class="tabPane" role="tabpanel" hidden>
+      <div id="voiceOptions" class="voiceOptions" role="radiogroup" aria-label="Источник голосового ввода"></div>
+      <p class="tabNote">При выборе подписки запись отправляется через защищённый локальный мост Windows. Если тариф отклонит аудио-запрос, можно в один клик переключиться на браузер.</p>
+    </div>
+
+    <!-- Tab 4: General -->
+    <div id="tab-general" class="tabPane" role="tabpanel" hidden>
+      <div class="prefsBox">
+        <div class="prefField">
+          <span class="mpLabel">Тема оформления</span>
+          <div class="segmentedRow" id="themeSegGroup" role="group" aria-label="Тема оформления">
+            <button type="button" class="segBtn m3-layer" data-theme-val="dark">Тёмная</button>
+            <button type="button" class="segBtn m3-layer" data-theme-val="light">Светлая</button>
+            <button type="button" class="segBtn m3-layer" data-theme-val="auto">Авто</button>
+          </div>
+        </div>
+        <div class="prefField">
+          <span class="mpLabel">Ширина панели</span>
+          <div class="segmentedRow" id="widthSegGroup" role="group" aria-label="Ширина панели">
+            <button type="button" class="segBtn m3-layer" data-width-val="normal">Обычная</button>
+            <button type="button" class="segBtn m3-layer" data-width-val="wide">Широкая</button>
+          </div>
+        </div>
+        <div class="menuSep"></div>
+        <label class="switchRow">
+          <span>Сразу отправлять поисковый запрос</span>
+          <span class="m3-switch">
+            <input id="pref-autosend" type="checkbox" checked>
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
+        </label>
+        <label class="switchRow">
+          <span>Прикладывать открытую страницу</span>
+          <span class="m3-switch">
+            <input id="pref-context" type="checkbox" checked>
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
+        </label>
+      </div>
     </div>
   </section>
 
@@ -202,6 +238,7 @@
         </div>
         <div id="mpModelList" class="mpList"></div>
         <div class="mpFoot">
+          <button id="mpHiddenInfo" type="button" class="textBtn mutedBtn m3-layer" hidden></button>
           <button id="mpOpenSettings" type="button" class="textBtn m3-layer">Провайдеры и настройки</button>
         </div>
       </div>

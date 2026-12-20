@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Weave",
+  "name": "Glint",
   "version": "1.0.0",
   "description": "Боковая AI-панель (ChatGPT, Claude, Gemini, GigaChat) для любого сайта и поиска в Яндекс Браузере.",
   "background": {
@@ -12,7 +12,7 @@
     "128": "icon128.png"
   },
   "action": {
-    "default_title": "Weave — открыть панель (Alt+G)",
+    "default_title": "Glint — открыть панель (Alt+G)",
     "default_icon": {
       "16": "icon16.png",
       "48": "icon48.png",
@@ -25,7 +25,7 @@
         "default": "Alt+G",
         "mac": "Alt+G"
       },
-      "description": "Открыть или свернуть боковую панель Weave"
+      "description": "Открыть или свернуть боковую панель Glint"
     }
   },
   "content_scripts": [

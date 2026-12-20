@@ -214,7 +214,12 @@ class StreamTests(unittest.TestCase):
         fake_vault = {
             'version': 2,
             'providers': {
-                'openai': {'access_token': 'tok', 'connection': 'c1', 'expires': 9999999999},
+                'openai': {
+                    'access_token': 'tok',
+                    'connection': 'c1',
+                    'expires': 9999999999,
+                    'models': [{'id': 'gpt-6.3-astra', 'label': 'GPT-6.3-Astra', 'levels': ['low', 'medium', 'high']}],
+                },
                 'anthropic': {},
                 'gemini': {'api_key': 'AIza-test', 'connection': 'g1'},
                 'gigachat': {},
@@ -222,24 +227,56 @@ class StreamTests(unittest.TestCase):
         }
         fake_ctx = mock.MagicMock()
         fake_ctx.__enter__.return_value = None
-        fake_ok = mock.MagicMock(status_code=200)
-        fake_ok.json.return_value = {'text': 'Привет мир'}
-        fake_ok.__enter__.return_value = fake_ok
+        audio_raw = base64.b64encode(b'audio').decode()
+
+        # 1) Primary path: Responses API input_audio
+        fake_resp_ok = mock.MagicMock(status_code=200)
+        fake_resp_ok.json.return_value = {
+            'output': [{'content': [{'type': 'output_text', 'text': 'Привет из Responses'}]}]
+        }
+        fake_resp_ok.__enter__.return_value = fake_resp_ok
         emitted = []
+        captured = {}
+        def fake_post(url, **kwargs):
+            captured['url'] = url
+            captured['json'] = kwargs.get('json')
+            return fake_resp_ok
         with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
              mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-             mock.patch.object(bridge.NET, 'post', return_value=fake_ok), \
+             mock.patch.object(bridge.NET, 'post', side_effect=fake_post), \
              mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-            bridge.handle_transcribe({'provider': 'openai', 'audio_b64': base64.b64encode(b'audio').decode(), 'mime': 'audio/webm'})
+            bridge.handle_transcribe({'provider': 'openai', 'audio_b64': audio_raw, 'mime': 'audio/webm', 'model': 'gpt-6.3-astra'})
+        self.assertTrue(captured['url'].endswith('/responses'))
+        self.assertEqual(captured['json']['reasoning'], {'effort': 'low'})
+        parts = captured['json']['input'][0]['content']
+        self.assertEqual(parts[0]['type'], 'input_audio')
+        self.assertTrue(parts[0]['audio_url'].startswith('data:audio/webm;base64,'))
+        self.assertEqual(parts[1]['type'], 'input_text')
+        self.assertEqual(emitted, [('transcript', {'text': 'Привет из Responses', 'provider': 'openai'})])
+
+        # 2) Fallback: Responses 400 -> /audio/transcriptions 200
+        fake_400 = mock.MagicMock(status_code=400)
+        fake_400.__enter__.return_value = fake_400
+        fake_audio_ok = mock.MagicMock(status_code=200)
+        fake_audio_ok.json.return_value = {'text': 'Привет мир'}
+        fake_audio_ok.__enter__.return_value = fake_audio_ok
+        emitted.clear()
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge.NET, 'post', side_effect=[fake_400, fake_audio_ok]), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_transcribe({'provider': 'openai', 'audio_b64': audio_raw, 'mime': 'audio/webm'})
         self.assertEqual(emitted, [('transcript', {'text': 'Привет мир', 'provider': 'openai'})])
 
+        # 3) Both fail -> voice_unavailable
         fake_403 = mock.MagicMock(status_code=403)
         fake_403.__enter__.return_value = fake_403
         with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
              mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-             mock.patch.object(bridge.NET, 'post', return_value=fake_403):
+             mock.patch.object(bridge.NET, 'post', return_value=fake_403), \
+             mock.patch.object(bridge, 'log_diag'):
             with self.assertRaises(bridge.Problem) as ctx:
-                bridge.handle_transcribe({'provider': 'openai', 'audio_b64': base64.b64encode(b'audio').decode()})
+                bridge.handle_transcribe({'provider': 'openai', 'audio_b64': audio_raw})
         self.assertEqual(str(ctx.exception), 'voice_unavailable')
 
     def test_transcribe_gemini(self):

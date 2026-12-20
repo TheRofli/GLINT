@@ -148,11 +148,11 @@
   `;
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = 'Открыть / свернуть Weave (Alt+G)';
+  button.title = 'Открыть / свернуть Glint (Alt+G)';
   button.setAttribute('aria-expanded', 'false');
   const chatDot = document.createElement('span');
   chatDot.className = 'dot';
-  button.append(searchIcon('weaveMark', 16), document.createTextNode('Weave'), chatDot);
+  button.append(searchIcon('glintMark', 16), document.createTextNode('Glint'), chatDot);
   shadow.append(css, button);
 
   let current = null;
@@ -290,7 +290,7 @@
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
-    frame.title = 'Weave — AI-панель';
+    frame.title = 'Glint — AI-панель';
     frame.allow = 'clipboard-write; microphone';
     frame.referrerPolicy = 'no-referrer';
 

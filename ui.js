@@ -1,5 +1,5 @@
 'use strict';
-// Local minimal vector icons & floating Vela ring mark. Zero CDN.
+// Local minimal vector icons & Material Design 3 Glint comet mark. Zero CDN.
 
 function makeSvg(size, viewBox = '0 0 24 24') {
   const ns = 'http://www.w3.org/2000/svg';
@@ -12,14 +12,24 @@ function makeSvg(size, viewBox = '0 0 24 24') {
 }
 
 function searchIcon(name, size = 18) {
-  // Playful organic M3 Expressive 4-lobe clover mark matching icon128.png
-  if (name === 'weaveMark' || name === 'kiteMark' || name === 'velaMark' || name === 'pixelSpark') {
+  // Sleek Material Design 3 Expressive Comet mark matching icon128.png
+  if (name === 'glintMark' || name === 'weaveMark' || name === 'kiteMark' || name === 'velaMark' || name === 'pixelSpark') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('fill-rule', 'evenodd');
-    path.setAttribute('fill', 'currentColor');
-    path.setAttribute('d', 'M12 1.8c2.6 0 4.2 1.6 5.9 2.3 1.7.7 3.9 1.6 4.3 4.2.3 1.9-.6 3.7 0 5.7.6 2-.3 3.9-2.2 5.4-1.9 1.4-4 1.2-6 2.1-1.9.9-4.1.9-6 0-2-.9-4.1-.7-6-2.1-1.9-1.5-2.8-3.4-2.2-5.4.6-2-.3-3.8 0-5.7.4-2.6 2.6-3.5 4.3-4.2C7.8 3.4 9.4 1.8 12 1.8Zm0 5.1c-1 0-1.6.9-1.6 2.4v1.1H9.3c-1.5 0-2.4.6-2.4 1.6s.9 1.6 2.4 1.6h1.1v1.1c0 1.5.6 2.4 1.6 2.4s1.6-.9 1.6-2.4v-1.1h1.1c1.5 0 2.4-.6 2.4-1.6s-.9-1.6-2.4-1.6h-1.1V9.3c0-1.5-.6-2.4-1.6-2.4Z');
-    svg.append(path);
+    const body = document.createElementNS(ns, 'path');
+    body.setAttribute('fill', 'currentColor');
+    body.setAttribute('fill-rule', 'evenodd');
+    body.setAttribute('d', 'M18.8 5.2a4.6 4.6 0 0 0-6.5 0L5.1 18.6c-.2.4.2.8.6.6l13.1-7.5a4.6 4.6 0 0 0 0-6.5Zm-3.2.8c.2 1.5.9 2.2 2.4 2.4-1.5.2-2.2.9-2.4 2.4-.2-1.5-.9-2.2-2.4-2.4 1.5-.2 2.2-.9 2.4-2.4Z');
+    const s1 = document.createElementNS(ns, 'path');
+    s1.setAttribute('d', 'M8.8 4.4 3.4 10.6');
+    s1.setAttribute('stroke', 'currentColor');
+    s1.setAttribute('stroke-width', '1.8');
+    s1.setAttribute('stroke-linecap', 'round');
+    const s2 = document.createElementNS(ns, 'path');
+    s2.setAttribute('d', 'M19.8 14.8 13.6 20.6');
+    s2.setAttribute('stroke', 'currentColor');
+    s2.setAttribute('stroke-width', '1.8');
+    s2.setAttribute('stroke-linecap', 'round');
+    svg.append(body, s1, s2);
     return svg;
   }
 
@@ -33,20 +43,22 @@ function searchIcon(name, size = 18) {
     return svg;
   }
 
-  // Audio waveform bars (Screenshot 5 active voice button)
+  // Animated M3 audio equalizer bars (active voice recording button)
   if (name === 'waveform') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
     svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '2.1');
+    svg.setAttribute('stroke-width', '2.4');
     svg.setAttribute('stroke-linecap', 'round');
-    for (const [x, y1, y2] of [[6, 9, 15], [10, 5, 19], [14, 8, 16], [18, 10, 14]]) {
+    const bars = [[6, 9, 15], [10, 5, 19], [14, 7, 17], [18, 9, 15]];
+    bars.forEach(([x, y1, y2], i) => {
       const l = document.createElementNS(ns, 'line');
+      l.setAttribute('class', 'eq-bar eq-b' + (i + 1));
       l.setAttribute('x1', String(x));
       l.setAttribute('y1', String(y1));
       l.setAttribute('x2', String(x));
       l.setAttribute('y2', String(y2));
       svg.append(l);
-    }
+    });
     return svg;
   }
 

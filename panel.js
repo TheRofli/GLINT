@@ -52,13 +52,15 @@ const inputEl = $('#promptInput');
 const voiceBtn = $('#voiceBtn');
 const sendBtn = $('#send');
 const scrollDownBtn = $('#scrollDownBtn');
-const voicePrefEl = $('#pref-voice');
+const mpHiddenInfo = $('#mpHiddenInfo');
 
 let source = null;
 let wire = null;
 let busy = '';
 let initialized = false;
 let currentView = 'chat';
+let settingsTab = 'providers';
+let hiddenModels = new Set();
 let pending = '';
 let panelMode = 'page';
 let searchTerm = '';
@@ -270,7 +272,24 @@ function openModelPopover(forcePage) {
   setPopoverPage(page);
 }
 
-function setView(view) {
+function setSettingsTab(tab) {
+  const valid = ['providers', 'models', 'voice', 'general'];
+  settingsTab = valid.includes(tab) ? tab : 'providers';
+  $$('#settingsTabs .m3-tab').forEach(btn => {
+    const active = btn.dataset.tab === settingsTab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  for (const name of valid) {
+    const pane = $(`#tab-${name}`);
+    if (pane) pane.hidden = name !== settingsTab;
+  }
+  if (settingsTab === 'models') renderModelsManager();
+  else if (settingsTab === 'voice') renderVoiceOptions();
+  else if (settingsTab === 'general') syncGeneralTab();
+}
+
+function setView(view, tab) {
   closePopovers();
   currentView = view;
   chatView.hidden = view !== 'chat';
@@ -278,10 +297,16 @@ function setView(view) {
   settingsView.hidden = view !== 'settings';
   backBtn.hidden = view === 'chat';
   viewTitleEl.hidden = view === 'chat';
-  viewTitleEl.textContent = view === 'history' ? 'История' : (view === 'settings' ? 'Провайдеры' : '');
+  viewTitleEl.textContent = view === 'history' ? 'История' : (view === 'settings' ? 'Настройки' : '');
   $('#composerFooter').hidden = view !== 'chat';
   scrollDownBtn.hidden = view !== 'chat' || isNearBottom(180);
   if (view === 'history') renderHistoryList();
+  else if (view === 'settings') setSettingsTab(tab || settingsTab);
+}
+
+function syncGeneralTab() {
+  $$('#themeSegGroup .segBtn').forEach(b => b.classList.toggle('active', b.dataset.themeVal === themeMode));
+  $$('#widthSegGroup .segBtn').forEach(b => b.classList.toggle('active', (b.dataset.widthVal === 'wide') === isWide));
 }
 
 function applyTheme() {
@@ -291,11 +316,13 @@ function applyTheme() {
   const labelMap = { auto: 'Тема: Авто', dark: 'Тема: Тёмная', light: 'Тема: Светлая' };
   $('#menuThemeIcon').replaceChildren(searchIcon(iconName, 16));
   $('#menuThemeLabel').textContent = labelMap[themeMode];
+  syncGeneralTab();
 }
 
 function applyWidthMenu() {
   $('#menuWidthIcon').replaceChildren(searchIcon(isWide ? 'shrink' : 'expand', 16));
   $('#menuWidthLabel').textContent = isWide ? 'Ширина: Широкая' : 'Ширина: Обычная';
+  syncGeneralTab();
 }
 
 function getCurrentProviderState() {
@@ -347,17 +374,27 @@ function updateModelPill() {
   modelPillLabel.textContent = effort ? `${name} · ${EFFORT_LABELS[effort] || effort}` : name;
 }
 
-// Page 1 (when connected): Direct Models List across all connected providers + right-side Effort trigger!
+// Page 1 (when connected): Direct Models List across all connected providers (respecting hiddenModels filter)
+function saveHiddenModels() {
+  chrome.storage.local.set({ hiddenModels: [...hiddenModels] }).catch(() => {});
+}
+
 function renderModelsList() {
   mpModelList.replaceChildren();
   const activePair = getModelAndEffortFor(activeProvider);
+  let hiddenCount = 0;
 
   for (const p of PROVIDERS) {
     const st = providersState[p];
     if (!st?.connected || !(st.models && st.models.length)) continue;
 
     for (const m of st.models) {
+      const mKey = p + ':' + m.id;
       const isActive = p === activeProvider && activePair.model?.id === m.id;
+      if (hiddenModels.has(mKey) && !isActive) {
+        hiddenCount += 1;
+        continue;
+      }
       const row = el('div', 'mpItemRow' + (isActive ? ' active' : ''));
 
       const mainBtn = el('button', 'mpRowMain m3-layer');
@@ -407,6 +444,106 @@ function renderModelsList() {
 
       mpModelList.append(row);
     }
+  }
+
+  mpHiddenInfo.hidden = hiddenCount === 0;
+  if (hiddenCount > 0) mpHiddenInfo.textContent = `Скрыто: ${hiddenCount}`;
+}
+
+function renderModelsManager() {
+  const wrap = $('#modelsManageList');
+  wrap.replaceChildren();
+  const connected = PROVIDERS.filter(p => providersState[p]?.connected && providersState[p]?.models?.length);
+  $('#modelsEmptyHint').hidden = connected.length > 0;
+  if (!connected.length) return;
+
+  for (const p of connected) {
+    const st = providersState[p];
+    const activePair = getModelAndEffortFor(p);
+    const card = el('div', 'modelGroupCard');
+    const head = el('div', 'modelGroupHead');
+    const icon = el('span', 'cardIcon');
+    icon.append(providerIcon(p, 16));
+    const visibleCount = st.models.filter(m => !hiddenModels.has(p + ':' + m.id) || (p === activeProvider && activePair.model?.id === m.id)).length;
+    head.append(icon, el('span', 'modelGroupTitle', PROVIDER_META[p].label), el('span', 'modelGroupCount', `${visibleCount}/${st.models.length}`));
+    card.append(head);
+
+    for (const m of st.models) {
+      const mKey = p + ':' + m.id;
+      const isCurrentActive = p === activeProvider && activePair.model?.id === m.id;
+      const row = el('label', 'modelToggleRow' + (isCurrentActive ? ' activeModel' : ''));
+      const left = el('span', 'modelToggleName', m.label || m.id);
+      if (isCurrentActive) left.append(el('span', 'modelToggleMeta', '· активная'));
+
+      const sw = el('span', 'm3-switch');
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.checked = isCurrentActive || !hiddenModels.has(mKey);
+      inp.disabled = isCurrentActive;
+      inp.addEventListener('change', () => {
+        if (inp.checked) hiddenModels.delete(mKey);
+        else hiddenModels.add(mKey);
+        saveHiddenModels();
+        renderModelsManager();
+      });
+      const track = el('span', 'm3-track');
+      track.append(el('span', 'm3-handle'));
+      sw.append(inp, track);
+
+      row.append(left, sw);
+      card.append(row);
+    }
+    wrap.append(card);
+  }
+}
+
+function applyModelsPreset(preset) {
+  if (preset === 'all') {
+    hiddenModels.clear();
+  } else {
+    hiddenModels.clear();
+    for (const p of PROVIDERS) {
+      const st = providersState[p];
+      if (!st?.connected || !st.models?.length) continue;
+      const activePair = getModelAndEffortFor(p);
+      st.models.forEach((m, idx) => {
+        const isCurrent = p === activeProvider && activePair.model?.id === m.id;
+        if (preset === 'top3' && idx >= 3 && !isCurrent) hiddenModels.add(p + ':' + m.id);
+        if (preset === 'active' && !isCurrent) hiddenModels.add(p + ':' + m.id);
+      });
+    }
+  }
+  saveHiddenModels();
+  renderModelsManager();
+  if (!modelPopover.hidden && !mpModelsPage.hidden) renderModelsList();
+}
+
+function renderVoiceOptions() {
+  const wrap = $('#voiceOptions');
+  wrap.replaceChildren();
+  const defs = [
+    ['auto', 'Авто (из подписки)', 'Использует активный ChatGPT или Gemini, иначе браузер', true, anyConnected() ? 'Авто' : 'Браузер'],
+    ['openai', 'ChatGPT (аудио)', 'Использует Responses API / аудио-эндпоинт твоей подписки', !!providersState.openai?.connected, providersState.openai?.connected ? 'Подключён' : 'Не подключён'],
+    ['gemini', 'Gemini 2.5 Flash', 'Встроенное распознавание речи через Gemini API', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Не подключён'],
+    ['browser', 'Браузер (Web Speech)', 'Встроенное распознавание без расхода токенов', true, 'Встроен'],
+  ];
+  for (const [id, title, sub, enabled, badge] of defs) {
+    const btn = el('button', 'voiceOptionCard m3-layer' + (voiceProvider === id ? ' active' : ''));
+    btn.type = 'button';
+    btn.disabled = !enabled;
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('aria-checked', String(voiceProvider === id));
+    const txt = el('span', 'voiceOptText');
+    txt.append(el('span', 'voiceOptTitle', title), el('span', 'voiceOptSub', sub));
+    const pill = el('span', 'statePill' + (enabled && (id === 'openai' || id === 'gemini') ? ' ok' : ''), badge);
+    btn.append(txt, pill);
+    btn.addEventListener('click', () => {
+      if (!enabled) return;
+      voiceProvider = id;
+      chrome.storage.local.set({ voiceProvider }).catch(() => {});
+      renderVoiceOptions();
+    });
+    wrap.append(btn);
   }
 }
 
@@ -517,11 +654,14 @@ function updateProviderUi() {
   }
   updateModelPill();
   renderGreetingAndSuggestions();
+  if (currentView === 'settings' && settingsTab === 'models') renderModelsManager();
+  if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
 }
 
-function setStatus(text = '') {
-  statusEl.hidden = !text;
+function setStatus(active = false, text = '') {
+  statusEl.hidden = !active;
   statusTextEl.textContent = text;
+  statusTextEl.hidden = !text;
 }
 
 function isNearBottom(threshold = 120) {
@@ -539,6 +679,7 @@ function syncControls() {
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
   sendBtn.disabled = !generating && !(canSend && inputEl.value.trim());
   setSendIcon(generating ? 'stop' : 'send');
+  voiceBtn.classList.toggle('transcribing', busy === 'transcribe');
   $('#refreshModelsBtn').disabled = !!busy || !st.connected;
   if (lastRetryBtn) lastRetryBtn.disabled = !canSend;
   $$('.quickChip').forEach(b => { b.disabled = !canSend; });
@@ -807,7 +948,7 @@ const REASONS = {
   login: 'Требуется повторный вход в ChatGPT.',
   auth_key: 'Неверный API-ключ или Authorization Key. Проверь настройки.',
   tls: 'Ошибка TLS-сертификата GigaChat. Включи обход проверки НУЦ в настройках GigaChat.',
-  voice_unavailable: 'Голосовой эндпоинт недоступен в этом тарифе — переключил на браузерное распознавание или выбери другой провайдер в настройках.',
+  voice_unavailable: 'Тариф провайдера отклонил распознавание аудио. Можно в один клик переключиться на браузерное распознавание или выбрать Gemini в настройках.',
   cancelled: 'Вход отменён.',
   expired: 'Время ожидания входа истекло.',
   busy: 'В другой панели уже идёт подключение.',
@@ -836,7 +977,14 @@ function fail(code) {
   const st = getCurrentProviderState();
   if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings'), 'sliders', true]);
   if (code === 'voice_unavailable') {
-    actions.push(['Выбрать голос', () => setView('settings'), 'mic', true]);
+    actions.push(['Использовать браузер', () => {
+      voiceProvider = 'browser';
+      chrome.storage.local.set({ voiceProvider }).catch(() => {});
+      problemEl.hidden = true;
+      if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
+      syncControls();
+    }, 'mic', true]);
+    actions.push(['Настройки голоса', () => setView('settings', 'voice'), 'sliders', false]);
   } else if (st.connected && pending) {
     actions.push(['Повторить', ask, 'retry', !actions.length]);
     actions.push(['Изменить', () => { inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus(); }, 'edit', false]);
@@ -900,9 +1048,9 @@ function run(op, data = {}) {
       models: 'Обновляю модели…',
       logout: 'Отключаю…',
       transcribe: 'Распознаю голос…',
-      ask: 'Думаю…',
+      ask: '',
     };
-    setStatus(labels[op] || 'Работаю…');
+    setStatus(true, labels[op] !== undefined ? labels[op] : 'Работаю…');
     if (op === 'ask') scrollBottom();
   }
 
@@ -1030,7 +1178,9 @@ async function startVoiceViaProvider(provider) {
       const dataUrl = String(reader.result || '');
       const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
       if (!b64) return;
-      run('transcribe', { provider, audio_b64: b64, mime: mime.split(';')[0] });
+      const packet = { provider, audio_b64: b64, mime: mime.split(';')[0] };
+      if (provider === 'openai') packet.model = getModelAndEffortFor('openai').model?.id || '';
+      run('transcribe', packet);
     };
     reader.readAsDataURL(blob);
   };
@@ -1079,7 +1229,7 @@ async function loadPrefs() {
   try {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode',
-      'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
+      'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model', 'hiddenModels',
     ]);
     if (p.activeProvider && PROVIDERS.includes(p.activeProvider)) activeProvider = p.activeProvider;
     if (p.modelsByProvider && typeof p.modelsByProvider === 'object') modelsByProvider = p.modelsByProvider;
@@ -1090,11 +1240,11 @@ async function loadPrefs() {
     if (typeof p.attachByDefault === 'boolean') attachByDefault = p.attachByDefault;
     if (['auto', 'openai', 'gemini', 'browser'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
+    if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
   } catch {}
   attached = attachByDefault;
   $('#pref-autosend').checked = autoSend;
   $('#pref-context').checked = attachByDefault;
-  voicePrefEl.value = voiceProvider;
   applyTheme();
   applyWidthMenu();
 }
@@ -1176,7 +1326,21 @@ modelPill.addEventListener('click', e => {
 });
 $('#mpEffortBack').addEventListener('click', () => setPopoverPage('models'));
 $('#mpConnectBack').addEventListener('click', () => setPopoverPage(anyConnected() ? 'models' : 'providers'));
-$('#mpOpenSettings').addEventListener('click', () => setView('settings'));
+$('#mpOpenSettings').addEventListener('click', () => setView('settings', 'providers'));
+mpHiddenInfo.addEventListener('click', () => setView('settings', 'models'));
+$$('#settingsTabs .m3-tab').forEach(btn => btn.addEventListener('click', () => setSettingsTab(btn.dataset.tab)));
+$('#modelsPresetTop3').addEventListener('click', () => applyModelsPreset('top3'));
+$('#modelsPresetAll').addEventListener('click', () => applyModelsPreset('all'));
+$('#modelsPresetActive').addEventListener('click', () => applyModelsPreset('active'));
+$$('#themeSegGroup .segBtn').forEach(btn => btn.addEventListener('click', () => {
+  themeMode = btn.dataset.themeVal;
+  chrome.storage.local.set({ themeMode }).catch(() => {});
+  applyTheme();
+}));
+$$('#widthSegGroup .segBtn').forEach(btn => btn.addEventListener('click', () => {
+  const wantWide = btn.dataset.widthVal === 'wide';
+  if (wantWide !== isWide) { try { source?.postMessage({ type: 'toggleWidth' }); } catch {} }
+}));
 $('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: activeProvider }));
 $('#mpOpenaiOauthBtn').addEventListener('click', () => run('login', { provider: 'openai' }));
 $('#mpConnectSubmit').addEventListener('click', () => {
@@ -1203,7 +1367,6 @@ $('#btn-gigachat-connect').addEventListener('click', () => {
 });
 $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provider: 'gigachat', connection: providersState.gigachat?.connection }));
 
-voicePrefEl.addEventListener('change', e => { voiceProvider = e.target.value; chrome.storage.local.set({ voiceProvider }).catch(() => {}); });
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 
@@ -1235,4 +1398,4 @@ document.addEventListener('keydown', e => {
 window.addEventListener('pagehide', () => { stopVoice(); disconnect(); });
 applyTheme();
 applyWidthMenu();
-connectToHost().catch(() => setStatus('Обнови страницу и открой панель заново.'));
+connectToHost().catch(() => setStatus(true, 'Обнови страницу и открой панель заново.'));

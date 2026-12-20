@@ -67,7 +67,7 @@ DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTP
 ACCOUNT = DIRECTORY / 'account.bin'
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
-NET.headers['User-Agent'] = 'WeavePanel/1.0'
+NET.headers['User-Agent'] = 'GlintPanel/1.0'
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_PAYLOAD = 2_000_000
 MAX_SYSTEM_CHARS = 12_000
@@ -361,9 +361,9 @@ def authorize_openai(vault):
             ok = isinstance(result, tuple)
             title = 'Вход выполнен' if ok else 'Вход не завершён'
             subtitle = (
-                'Закрой эту вкладку и вернись в боковую панель Weave.'
+                'Закрой эту вкладку и вернись в боковую панель Glint.'
                 if ok
-                else 'Попробуй ещё раз из боковой панели Weave.'
+                else 'Попробуй ещё раз из боковой панели Glint.'
             )
             icon_bg = '#4F378B' if ok else 'rgba(242,184,181,.16)'
             icon_color = '#EADDFF' if ok else '#F2B8B5'
@@ -374,7 +374,7 @@ def authorize_openai(vault):
             )
             body = (
                 '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                '<title>Weave</title>'
+                '<title>Glint</title>'
                 '<style>'
                 '*{box-sizing:border-box}'
                 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;'
@@ -390,7 +390,7 @@ def authorize_openai(vault):
                 '<div class="badge">' + icon_svg + '</div>'
                 '<h1>' + title + '</h1>'
                 '<p>' + subtitle + '</p>'
-                '<div class="brand">Weave</div>'
+                '<div class="brand">Glint</div>'
                 '</div></html>'
             ).encode('utf-8')
             self.send_response(200)
@@ -419,7 +419,7 @@ def authorize_openai(vault):
             scope='openid profile email offline_access resource.invoke ' + SCOPE,
         )
         if not client:
-            args['agent_name_hint'] = 'Weave'
+            args['agent_name_hint'] = 'Glint'
         os.startfile(AUTH + '/api/accounts/authorize?' + urlencode(args))
         deadline = time.monotonic() + 300
         while not server.result and time.monotonic() < deadline:
@@ -1223,24 +1223,87 @@ def handle_transcribe(msg):
 
     if provider == 'openai':
         headers = access(creds)
-        ext = 'ogg' if 'ogg' in mime else ('mp4' if 'mp4' in mime else 'webm')
-        for model_name in ('gpt-4o-mini-transcribe', 'whisper-1'):
+        models_list = creds.get('models') or []
+        req_model = str(msg.get('model') or '').strip()
+        chosen = None
+        if req_model and re.match(r'^[A-Za-z0-9._-]+$', req_model):
+            chosen = next((m for m in models_list if isinstance(m, dict) and m.get('id') == req_model), None)
+            chosen_id = req_model
+        else:
+            chosen = next((m for m in models_list if isinstance(m, dict) and m.get('id')), None)
+            chosen_id = str(chosen.get('id')) if chosen else 'gpt-6.3-astra'
+
+        # 1) Prefer Responses API with inline base64 input_audio (works on ChatGPT subscription OAuth tokens)
+        resp_body = {
+            'model': chosen_id,
+            'store': False,
+            'input': [{
+                'role': 'user',
+                'content': [
+                    {'type': 'input_audio', 'audio_url': f'data:{mime};base64,{audio_b64}'},
+                    {'type': 'input_text', 'text': 'Транскрибируй эту голосовую запись точно на языке оригинала. Верни только распознанный текст без кавычек и комментариев.'},
+                ],
+            }],
+        }
+        levels = (chosen or {}).get('levels') or []
+        if levels:
+            for fast_eff in ('none', 'minimal', 'low'):
+                if fast_eff in levels:
+                    resp_body['reasoning'] = {'effort': fast_eff}
+                    break
+
+        resp_status = 0
+        try:
             with NET.post(
-                API + '/audio/transcriptions',
+                API + '/responses',
+                json=resp_body,
                 headers=headers,
-                files={'file': (f'voice.{ext}', raw, mime)},
-                data={'model': model_name, 'language': 'ru'},
                 allow_redirects=False,
                 timeout=(12, 60),
             ) as r:
+                resp_status = r.status_code
                 if r.status_code == 200:
-                    text = str(r.json().get('text') or '').strip()
-                    return emit('transcript', text=text, provider='openai')
-                if r.status_code in (401, 403):
-                    raise Problem('voice_unavailable')
-                if r.status_code in (400, 404) and model_name == 'gpt-4o-mini-transcribe':
-                    continue
-                check(r)
+                    data = r.json()
+                    text = str(data.get('output_text') or '').strip()
+                    if not text:
+                        parts = []
+                        for item in data.get('output') or []:
+                            for part in (item.get('content') or []) if isinstance(item, dict) else []:
+                                if isinstance(part, dict) and part.get('type') in ('output_text', 'text') and part.get('text'):
+                                    parts.append(str(part['text']))
+                        text = ' '.join(parts).strip()
+                    if text:
+                        return emit('transcript', text=text, provider='openai')
+        except requests.RequestException:
+            resp_status = -1
+
+        # 2) Fallback to dedicated /audio/transcriptions endpoint
+        ext = 'ogg' if 'ogg' in mime else ('mp4' if 'mp4' in mime else 'webm')
+        audio_status = 0
+        for model_name in ('gpt-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'):
+            try:
+                with NET.post(
+                    API + '/audio/transcriptions',
+                    headers=headers,
+                    files={'file': (f'voice.{ext}', raw, mime)},
+                    data={'model': model_name, 'language': 'ru'},
+                    allow_redirects=False,
+                    timeout=(12, 60),
+                ) as r:
+                    audio_status = r.status_code
+                    if r.status_code == 200:
+                        text = str(r.json().get('text') or '').strip()
+                        if text:
+                            return emit('transcript', text=text, provider='openai')
+                    if r.status_code in (401, 403):
+                        break
+                    if r.status_code in (400, 404):
+                        continue
+                    check(r)
+            except requests.RequestException:
+                audio_status = -1
+                break
+        log_diag('transcribe_openai_failed', f'responses={resp_status}_audio={audio_status}')
         raise Problem('voice_unavailable')
 
     # Gemini inlineData audio transcription
