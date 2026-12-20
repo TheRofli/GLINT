@@ -50,6 +50,12 @@ const attachIconEl = $('#attachIcon');
 const attachTitleEl = $('#attachTitle');
 const imageStrip = $('#imageStrip');
 const tabPickerPopover = $('#tabPickerPopover');
+const tabPickerSearch = $('#tabPickerSearch');
+const tabPickerList = $('#tabPickerList');
+const mediaLightbox = $('#mediaLightbox');
+const lightboxTitle = $('#lightboxTitle');
+const lightboxImg = $('#lightboxImg');
+const lightboxText = $('#lightboxText');
 const fileInput = $('#fileInput');
 const composerCard = $('#composerCard');
 const inputEl = $('#promptInput');
@@ -113,6 +119,8 @@ let recording = false;
 let winDictating = false;
 let winDictateTimer = 0;
 let attachedImages = []; // max 4: { id, mime, data, dataUrl }
+let attachedFiles = [];  // max 3: { id, name, mime, data, text, sizeLabel }
+let cachedTabs = [];
 let pinnedTabId = null;
 
 function el(tag, cls, text) {
@@ -130,7 +138,8 @@ $('#closeBtn').append(searchIcon('close', 17));
 $('#detachBtn').append(searchIcon('close', 14));
 $('#plusBtn').append(searchIcon('plus', 19));
 $('#voiceBtn').append(searchIcon('mic', 17));
-$('#scrollDownBtn').append(searchIcon('down', 16));
+$('#scrollDownBtn').append(searchIcon('down', 14), document.createTextNode('Вниз'));
+$('#lightboxClose').append(searchIcon('close', 16));
 $('#mpEffortBack').append(searchIcon('back', 16));
 $('#mpConnectBack').append(searchIcon('back', 16));
 $('#refreshModelsBtn').append(searchIcon('refresh', 15));
@@ -731,25 +740,75 @@ function scrollBottom() {
   scrollDownBtn.hidden = true;
 }
 
+function openLightbox(title, { imgUrl = '', text = '' } = {}) {
+  lightboxTitle.textContent = title || 'Превью';
+  lightboxImg.hidden = !imgUrl;
+  lightboxText.hidden = !text;
+  if (imgUrl) lightboxImg.src = imgUrl;
+  if (text) lightboxText.textContent = text;
+  mediaLightbox.hidden = false;
+}
+
+function closeLightbox() {
+  mediaLightbox.hidden = true;
+  lightboxImg.removeAttribute('src');
+  lightboxText.textContent = '';
+}
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) return bytes + ' Б';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' МБ';
+}
+
 function renderImageStrip() {
   imageStrip.replaceChildren();
-  imageStrip.hidden = attachedImages.length === 0;
+  imageStrip.hidden = attachedImages.length === 0 && attachedFiles.length === 0;
   for (const img of attachedImages) {
     const wrap = el('div', 'imgThumb');
     const im = document.createElement('img');
     im.src = img.dataUrl;
-    im.alt = 'Вложение';
+    im.alt = img.name || 'Скриншот';
+    wrap.title = 'Открыть изображение';
+    wrap.addEventListener('click', () => openLightbox(img.name || 'Скриншот', { imgUrl: img.dataUrl }));
     const rm = el('button', 'imgRemove', '×');
     rm.type = 'button';
     rm.title = 'Убрать изображение';
     rm.setAttribute('aria-label', 'Убрать изображение');
-    rm.addEventListener('click', () => {
+    rm.addEventListener('click', e => {
+      e.stopPropagation();
       attachedImages = attachedImages.filter(x => x.id !== img.id);
       renderImageStrip();
       syncControls();
     });
     wrap.append(im, rm);
     imageStrip.append(wrap);
+  }
+  for (const f of attachedFiles) {
+    const chip = el('div', 'fileChip');
+    chip.title = 'Открыть превью файла';
+    const ic = el('span', 'fileChipIcon');
+    ic.append(searchIcon('page', 16));
+    const txt = el('span', 'fileChipText');
+    txt.append(el('span', 'fileChipName', f.name), el('span', 'fileChipSize', f.sizeLabel));
+    const rm = el('button', 'imgRemove', '×');
+    rm.type = 'button';
+    rm.title = 'Убрать файл';
+    rm.setAttribute('aria-label', 'Убрать файл');
+    rm.addEventListener('click', e => {
+      e.stopPropagation();
+      attachedFiles = attachedFiles.filter(x => x.id !== f.id);
+      renderImageStrip();
+      syncControls();
+    });
+    chip.addEventListener('click', () => {
+      const preview = f.text
+        ? f.text.slice(0, 6000)
+        : `Файл: ${f.name}\nРазмер: ${f.sizeLabel}\nТип: ${f.mime || 'документ'}\n\nСодержимое будет передано выбранной модели при отправке сообщения.`;
+      openLightbox(f.name, { text: preview });
+    });
+    chip.append(ic, txt, rm);
+    imageStrip.append(chip);
   }
 }
 
@@ -791,6 +850,7 @@ async function addImages(items) {
     if (attachedImages.length >= 4) break;
     try {
       const encoded = await compressImageSource(item);
+      if (item && typeof item === 'object' && item.name) encoded.name = item.name;
       attachedImages.push(encoded);
     } catch {}
   }
@@ -798,13 +858,72 @@ async function addImages(items) {
   syncControls();
 }
 
+const TEXT_EXT_RE = /\.(txt|md|csv|tsv|json|xml|html?|py|js|mjs|ts|tsx|jsx|css|scss|sql|log|ya?ml|toml|ini|cfg|sh|ps1)$/i;
+
+async function addMixedFiles(fileList) {
+  const imgs = [];
+  const docs = [];
+  for (const f of fileList) {
+    if (f.type && f.type.startsWith('image/')) imgs.push(f);
+    else docs.push(f);
+  }
+  if (imgs.length) await addImages(imgs);
+  for (const f of docs) {
+    if (attachedFiles.length >= 3) break;
+    if (f.size > 1_200_000) {
+      notice('Файл слишком большой', `«${f.name}» превышает 1.2 МБ. Сожми или выдели нужную часть текста.`);
+      continue;
+    }
+    try {
+      const isText = (f.type && (f.type.startsWith('text/') || f.type === 'application/json' || f.type === 'application/xml')) || TEXT_EXT_RE.test(f.name);
+      if (isText) {
+        const text = await f.text();
+        attachedFiles.push({
+          id: crypto.randomUUID(),
+          name: f.name,
+          mime: f.type || 'text/plain',
+          data: '',
+          text: text.slice(0, 24000),
+          sizeLabel: formatFileSize(f.size),
+        });
+      } else {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || ''));
+          r.onerror = () => reject(new Error('read'));
+          r.readAsDataURL(f);
+        });
+        const data = dataUrl.split(',')[1] || '';
+        if (!data) continue;
+        attachedFiles.push({
+          id: crypto.randomUUID(),
+          name: f.name,
+          mime: f.type || 'application/octet-stream',
+          data,
+          text: '',
+          sizeLabel: formatFileSize(f.size),
+        });
+      }
+    } catch {}
+  }
+  renderImageStrip();
+  syncControls();
+}
+
 function renderTabsPicker(tabs) {
-  tabPickerPopover.replaceChildren();
-  if (!tabs || !tabs.length) {
-    tabPickerPopover.append(el('div', 'emptyHint', 'Нет доступных вкладок.'));
+  cachedTabs = [...(tabs || [])].sort((a, b) => Number(!!b.active) - Number(!!a.active));
+  filterTabsPicker();
+}
+
+function filterTabsPicker() {
+  const q = (tabPickerSearch.value || '').trim().toLowerCase();
+  const list = cachedTabs.filter(t => !q || (t.title || '').toLowerCase().includes(q) || (t.domain || '').toLowerCase().includes(q));
+  tabPickerList.replaceChildren();
+  if (!list.length) {
+    tabPickerList.append(el('div', 'emptyHint', cachedTabs.length ? 'Ничего не найдено.' : 'Нет доступных вкладок.'));
     return;
   }
-  for (const t of tabs) {
+  for (const t of list) {
     const btn = el('button', 'menuItem m3-layer');
     btn.type = 'button';
     btn.setAttribute('role', 'menuitem');
@@ -832,7 +951,7 @@ function renderTabsPicker(tabs) {
         try { source?.postMessage({ type: 'attachTab', tabId: t.id }); } catch {}
       }
     });
-    tabPickerPopover.append(btn);
+    tabPickerList.append(btn);
   }
 }
 
@@ -840,7 +959,7 @@ function syncControls() {
   const st = getCurrentProviderState();
   const generating = busy === 'ask';
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
-  sendBtn.disabled = !generating && !(canSend && (inputEl.value.trim() || attachedImages.length > 0));
+  sendBtn.disabled = !generating && !(canSend && (inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0));
   setSendIcon(generating ? 'stop' : 'send');
   voiceBtn.classList.toggle('transcribing', busy === 'transcribe');
   $('#refreshModelsBtn').disabled = !!busy || !st.connected;
@@ -1080,8 +1199,12 @@ function ask() {
   if (attachedImages.length) {
     packet.images = attachedImages.map(({ mime, data }) => ({ mime, data }));
     attachedImages = [];
-    renderImageStrip();
   }
+  if (attachedFiles.length) {
+    packet.files = attachedFiles.map(({ name, mime, data, text }) => ({ name, mime, data, text }));
+    attachedFiles = [];
+  }
+  renderImageStrip();
   run('ask', packet);
 }
 
@@ -1089,15 +1212,19 @@ function submit() {
   if (busy === 'ask') return stop();
   if (!anyConnected()) { openModelPopover('providers'); return; }
   const st = getCurrentProviderState();
-  const hasContent = !!inputEl.value.trim() || attachedImages.length > 0;
+  const hasContent = !!inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0;
   if (!st.connected || busy || pending || !hasContent) return;
   if (winDictating) stopWinDictateVisual();
   closePopovers();
   if (currentView !== 'chat') setView('chat');
-  pending = inputEl.value.trim() || 'Посмотри на прикреплённое изображение и объясни главное.';
+  const noteParts = [];
+  if (attachedImages.length) noteParts.push(`${attachedImages.length} фото`);
+  if (attachedFiles.length) noteParts.push(attachedFiles.map(f => f.name).join(', '));
+  const fallbackPrompt = attachedFiles.length ? 'Изучи прикреплённый файл и выдели главное.' : 'Посмотри на прикреплённое изображение и объясни главное.';
+  pending = inputEl.value.trim() || fallbackPrompt;
   inputEl.value = '';
   resizeInput();
-  addUserBubble(pending + (attachedImages.length ? ` [${attachedImages.length} фото]` : ''), history.length);
+  addUserBubble(pending + (noteParts.length ? ` [${noteParts.join(' · ')}]` : ''), history.length);
   ask();
 }
 
@@ -1125,7 +1252,7 @@ const REASONS = {
   login: 'Требуется повторный вход в ChatGPT.',
   auth_key: 'Неверный API-ключ или Authorization Key. Проверь настройки.',
   tls: 'Ошибка TLS-сертификата GigaChat. Включи обход проверки НУЦ в настройках GigaChat.',
-  voice_unavailable: 'Тариф провайдера отклонил распознавание аудио. Можно в один клик переключиться на браузерное распознавание или выбрать Gemini в настройках.',
+  voice_unavailable: 'Не удалось запустить голосовой ввод. Проверь микрофон или выбери другой источник в настройках голоса.',
   cancelled: 'Вход отменён.',
   expired: 'Время ожидания входа истекло.',
   busy: 'В другой панели уже идёт подключение.',
@@ -1149,6 +1276,7 @@ const REASONS = {
 function fail(code) {
   const text = REASONS[code] || REASONS.internal;
   busy = '';
+  if (winDictating) stopWinDictateVisual();
   finishDraft(false);
   const actions = [];
   const st = getCurrentProviderState();
@@ -1661,7 +1789,7 @@ plusBtn.addEventListener('click', e => {
 });
 $('#plusPhoto').addEventListener('click', () => { closePopovers(); fileInput.click(); });
 fileInput.addEventListener('change', () => {
-  if (fileInput.files?.length) addImages([...fileInput.files]);
+  if (fileInput.files?.length) addMixedFiles([...fileInput.files]);
   fileInput.value = '';
 });
 $('#plusScreenshot').addEventListener('click', () => {
@@ -1679,13 +1807,18 @@ $('#plusPickTab').addEventListener('click', e => {
   e.stopPropagation();
   closePopovers();
   tabPickerPopover.hidden = false;
-  tabPickerPopover.replaceChildren(el('div', 'emptyHint', 'Загружаю вкладки…'));
+  tabPickerSearch.value = '';
+  tabPickerList.replaceChildren(el('div', 'emptyHint', 'Загружаю вкладки…'));
   if (hostKind === 'overlay') {
     chrome.runtime.sendMessage({ type: 'glint-list-tabs' }, res => renderTabsPicker(res?.tabs || []));
   } else {
     try { source?.postMessage({ type: 'listTabs' }); } catch {}
   }
+  setTimeout(() => tabPickerSearch.focus(), 40);
 });
+tabPickerSearch.addEventListener('input', filterTabsPicker);
+$('#lightboxClose').addEventListener('click', closeLightbox);
+mediaLightbox.addEventListener('click', e => { if (e.target === mediaLightbox) closeLightbox(); });
 $('#plusCheaper').addEventListener('click', () => {
   closePopovers();
   if (!anyConnected()) { openModelPopover('providers'); return; }
@@ -1712,8 +1845,8 @@ composerCard.addEventListener('dragover', e => {
 composerCard.addEventListener('dragleave', () => composerCard.classList.remove('dragOver'));
 composerCard.addEventListener('drop', e => {
   composerCard.classList.remove('dragOver');
-  const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'));
-  if (files.length) { e.preventDefault(); addImages(files); }
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) { e.preventDefault(); addMixedFiles(files); }
 });
 
 modelPill.addEventListener('click', e => {
@@ -1796,7 +1929,8 @@ document.addEventListener('keydown', e => {
   if (e.isComposing) return;
   if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') { e.preventDefault(); hidePanel(); return; }
   if (e.key === 'Escape') {
-    if (!modelPopover.hidden) {
+    if (!mediaLightbox.hidden) closeLightbox();
+    else if (!modelPopover.hidden) {
       if (!mpEffortPage.hidden) setPopoverPage('models');
       else if (!mpConnectPage.hidden) setPopoverPage(anyConnected() ? 'models' : 'providers');
       else closePopovers();

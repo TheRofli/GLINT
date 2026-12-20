@@ -199,17 +199,26 @@ header {
 }
 .tabPickerPopover {
   top: auto; right: auto; bottom: calc(100% + 6px); left: 14px;
-  width: min(calc(100% - 28px), 310px); max-height: 240px; overflow-y: auto;
+  width: min(calc(100% - 28px), 328px);
+  padding: 10px;
+  gap: 8px;
+  overflow: hidden;
   transform-origin: bottom left; animation: sheetUp 0.22s var(--m3-spring);
 }
+.tabPickerList {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 248px; overflow-y: auto; padding-right: 2px;
+}
+#tabPickerSearch { height: 34px; font-size: 12.5px; border-radius: 12px; flex: none; }
 .tabPickTitle { display: block; font-size: 12.5px; color: var(--md-on-surface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tabPickSub { display: block; font-size: 10.5px; color: var(--md-outline); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes popDown { from { opacity: 0; transform: translateY(-6px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
 @keyframes sheetUp { from { opacity: 0; transform: translateY(10px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
 .menuItem {
+  flex: none;
   display: flex; align-items: center; gap: 11px; width: 100%;
-  padding: 10px 12px; border-radius: 14px; font-size: 13.5px;
+  padding: 9px 11px; border-radius: 14px; font-size: 13.5px;
   font-variation-settings: "wght" 460, "wdth" 100, "slnt" 0;
   color: var(--md-on-surface); text-align: left;
   transition: font-variation-settings 0.24s var(--m3-ease-exp);
@@ -685,12 +694,35 @@ input[type="password"] { font-family: var(--font-mono); font-size: 12.5px; }
 .problemActions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 #scrollDownBtn {
-  position: absolute; right: 16px; bottom: 148px; z-index: 12; width: 36px; height: 36px;
-  border-radius: 12px; display: inline-flex; align-items: center; justify-content: center;
-  background: var(--md-primary-container); color: var(--md-on-primary-container); box-shadow: var(--md-shadow);
-  transition: border-radius 0.28s var(--m3-spring);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 12;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 540;
+  background: rgba(54, 52, 59, 0.76);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--md-on-surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: background-color 0.16s var(--m3-quick), transform 0.2s var(--m3-spring);
 }
-#scrollDownBtn:hover { border-radius: 999px; }
+#scrollDownBtn:hover { background: rgba(72, 69, 79, 0.88); transform: translateX(-50%) translateY(-1px); }
+:root[data-theme="light"] #scrollDownBtn {
+  background: rgba(236, 230, 240, 0.84);
+  border-color: rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 12px rgba(29, 27, 32, 0.14);
+}
+:root[data-theme="light"] #scrollDownBtn:hover { background: rgba(226, 219, 232, 0.94); }
 
 /* Screenshot-5 Inspired M3 Expressive Pill Composer */
 footer { flex: none; position: relative; padding: 6px 14px 16px; }
@@ -723,13 +755,24 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
 .attachClose { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 999px; color: var(--md-outline); flex: none; }
 .attachClose:hover { color: var(--md-on-surface); background: var(--md-surface-high); }
 
-.imageStrip { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 4px 2px; }
+.imageStrip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 4px 2px; }
 .imgThumb {
   position: relative; width: 54px; height: 54px; border-radius: 12px;
   overflow: hidden; background: var(--md-surface-container); flex: none;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08); cursor: zoom-in;
 }
 .imgThumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.fileChip {
+  position: relative; display: inline-flex; align-items: center; gap: 7px;
+  max-width: 190px; height: 40px; padding: 0 26px 0 10px;
+  border-radius: 12px; background: var(--md-surface-container);
+  border: 1px solid rgba(255, 255, 255, 0.08); cursor: pointer;
+}
+.fileChip:hover { background: var(--md-surface-highest); }
+.fileChipIcon { display: inline-flex; color: var(--md-primary); flex: none; }
+.fileChipText { min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.fileChipName { font-size: 11.5px; color: var(--md-on-surface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fileChipSize { font-size: 10px; color: var(--md-outline); }
 .imgRemove {
   position: absolute; top: 3px; right: 3px; width: 18px; height: 18px;
   border-radius: 999px; display: grid; place-items: center;
@@ -737,6 +780,33 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
 }
 .imgRemove:hover { background: var(--md-danger); color: #1d1b20; }
 #composerCard.dragOver { box-shadow: 0 0 0 2px var(--md-secondary-cyan), 0 8px 24px rgba(0, 0, 0, 0.28); }
+
+/* Click-to-preview Lightbox Modal */
+.lightbox {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  padding: 16px;
+  background: rgba(12, 10, 16, 0.84);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.lightboxCard {
+  display: flex; flex-direction: column; gap: 10px;
+  width: 100%; max-width: 100%; max-height: 100%;
+  padding: 12px; border-radius: 20px;
+  background: var(--md-surface-container);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: var(--md-shadow);
+}
+.lightboxHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lightboxTitle { font-size: 13px; font-weight: 600; color: var(--md-on-surface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lightboxImg { display: block; max-width: 100%; max-height: calc(100vh - 110px); object-fit: contain; border-radius: 12px; margin: 0 auto; }
+#lightboxText {
+  margin: 0; padding: 12px; border-radius: 12px;
+  max-height: calc(100vh - 110px); overflow: auto;
+  background: var(--md-surface-low); color: var(--md-on-surface-var);
+  font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
 
 #promptInput {
   width: 100%; min-height: 28px; max-height: min(26vh, 140px);

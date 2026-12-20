@@ -7,6 +7,7 @@ import base64
 import ctypes
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -17,6 +18,8 @@ import tempfile
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -757,6 +760,130 @@ def clean_messages(msg):
 IMAGE_MIMES = ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
 MAX_IMAGES = 4
 MAX_IMAGE_BYTES = 1_200_000
+MAX_FILES = 3
+MAX_FILE_BYTES = 1_200_000
+MAX_ZIP_UNCOMPRESSED = 4_000_000
+MAX_EXTRACTED_CHARS = 24_000
+XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+
+def extract_xlsx_text(raw):
+    """Extract worksheet rows from .xlsx using stdlib zipfile + ElementTree (zip-bomb capped)."""
+    out = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        total_uncompressed = sum(info.file_size for info in zf.infolist())
+        if total_uncompressed > MAX_ZIP_UNCOMPRESSED:
+            raise Problem('size')
+        shared = []
+        if 'xl/sharedStrings.xml' in zf.namelist():
+            root = ET.fromstring(zf.read('xl/sharedStrings.xml'))
+            ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+            for si in root.findall('.//s:si', ns):
+                texts = [t.text or '' for t in si.findall('.//s:t', ns)]
+                shared.append(''.join(texts))
+        sheets = sorted(n for n in zf.namelist() if re.match(r'^xl/worksheets/sheet\d+\.xml$', n))[:5]
+        for sname in sheets:
+            root = ET.fromstring(zf.read(sname))
+            ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+            rows_txt = []
+            for row in root.findall('.//s:sheetData/s:row', ns)[:200]:
+                vals = []
+                for c in row.findall('s:c', ns):
+                    t = c.attrib.get('t', '')
+                    v_el = c.find('s:v', ns)
+                    is_el = c.find('s:is', ns)
+                    if t == 's' and v_el is not None and v_el.text and v_el.text.isdigit():
+                        idx = int(v_el.text)
+                        vals.append(shared[idx] if idx < len(shared) else '')
+                    elif t == 'inlineStr' and is_el is not None:
+                        vals.append(''.join(tn.text or '' for tn in is_el.findall('.//s:t', ns)))
+                    elif v_el is not None and v_el.text:
+                        vals.append(v_el.text)
+                    else:
+                        vals.append('')
+                if any(v.strip() for v in vals):
+                    rows_txt.append(' | '.join(v.replace('\n', ' ').strip() for v in vals))
+            if rows_txt:
+                label = Path(sname).stem
+                out.append(f'Лист {label}:\n' + '\n'.join(rows_txt))
+    return '\n\n'.join(out)[:MAX_EXTRACTED_CHARS]
+
+
+def extract_docx_text(raw):
+    """Extract paragraph text from .docx using stdlib zipfile + ElementTree (zip-bomb capped)."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        total_uncompressed = sum(info.file_size for info in zf.infolist())
+        if total_uncompressed > MAX_ZIP_UNCOMPRESSED:
+            raise Problem('size')
+        if 'word/document.xml' not in zf.namelist():
+            return ''
+        root = ET.fromstring(zf.read('word/document.xml'))
+        ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+        paras = []
+        for p in root.findall('.//w:body//w:p', ns)[:1000]:
+            line = ''.join(t.text or '' for t in p.findall('.//w:t', ns)).strip()
+            if line:
+                paras.append(line)
+    return '\n'.join(paras)[:MAX_EXTRACTED_CHARS]
+
+
+def clean_files(msg):
+    """Return (pdf_files, text_appendix) from optional msg['files']."""
+    raw_list = msg.get('files')
+    if not raw_list:
+        return [], ''
+    if not isinstance(raw_list, list) or len(raw_list) > MAX_FILES:
+        raise Problem('request')
+    pdfs = []
+    text_blocks = []
+    total = 0
+    for item in raw_list:
+        if not isinstance(item, dict):
+            raise Problem('request')
+        name = re.sub(r'[\r\n\t]+', ' ', str(item.get('name') or 'file')).strip()[:120] or 'file'
+        mime = str(item.get('mime') or '').strip().lower()
+        lower = name.lower()
+        text_val = item.get('text')
+        if isinstance(text_val, str) and text_val.strip():
+            snippet = text_val[:MAX_EXTRACTED_CHARS]
+            text_blocks.append(f'--- Файл: {name} ---\n{snippet}')
+            continue
+        data = item.get('data')
+        if not isinstance(data, str) or not data:
+            raise Problem('request')
+        try:
+            decoded = base64.b64decode(data, validate=True)
+        except Exception:
+            raise Problem('request') from None
+        total += len(decoded)
+        if not decoded or total > MAX_FILE_BYTES:
+            raise Problem('size')
+        if mime == 'application/pdf' or lower.endswith('.pdf'):
+            pdfs.append((name, data))
+        elif mime == XLSX_MIME or lower.endswith('.xlsx'):
+            try:
+                extracted = extract_xlsx_text(decoded)
+            except Problem:
+                raise
+            except Exception:
+                raise Problem('request') from None
+            if extracted:
+                text_blocks.append(f'--- Таблица: {name} ---\n{extracted}')
+        elif mime == DOCX_MIME or lower.endswith('.docx'):
+            try:
+                extracted = extract_docx_text(decoded)
+            except Problem:
+                raise
+            except Exception:
+                raise Problem('request') from None
+            if extracted:
+                text_blocks.append(f'--- Документ: {name} ---\n{extracted}')
+        else:
+            decoded_txt = decoded.decode('utf-8', errors='replace')[:MAX_EXTRACTED_CHARS]
+            if decoded_txt.strip():
+                text_blocks.append(f'--- Файл: {name} ---\n{decoded_txt}')
+    return pdfs, '\n\n'.join(text_blocks)
 
 
 def clean_images(msg):
@@ -786,12 +913,16 @@ def clean_images(msg):
 
 
 def request_body(msg):
-    """Build OpenAI Responses API payload (with optional multimodal input_image parts)."""
+    """Build OpenAI Responses API payload (with optional images, PDFs, and extracted documents)."""
     model, effort, clean, system = clean_messages(msg)
     images = clean_images(msg)
-    if images:
-        last_text = clean[-1]['content']
-        content = [{'type': 'input_text', 'text': last_text}]
+    pdfs, text_appendix = clean_files(msg)
+    if text_appendix:
+        clean[-1] = {'role': 'user', 'content': clean[-1]['content'] + '\n\n' + text_appendix}
+    if images or pdfs:
+        content = [{'type': 'input_text', 'text': clean[-1]['content']}]
+        for name, data in pdfs:
+            content.append({'type': 'input_file', 'filename': name, 'file_data': f'data:application/pdf;base64,{data}'})
         for mime, data in images:
             content.append({'type': 'input_image', 'image_url': f'data:{mime};base64,{data}'})
         clean[-1] = {'role': 'user', 'content': content}
@@ -806,13 +937,16 @@ def request_body(msg):
 def anthropic_request_body(msg):
     model, effort, clean, system = clean_messages(msg)
     images = clean_images(msg)
-    if images:
-        last_text = clean[-1]['content']
-        content = [
-            {'type': 'image', 'source': {'type': 'base64', 'media_type': mime, 'data': data}}
-            for mime, data in images
-        ]
-        content.append({'type': 'text', 'text': last_text})
+    pdfs, text_appendix = clean_files(msg)
+    if text_appendix:
+        clean[-1] = {'role': 'user', 'content': clean[-1]['content'] + '\n\n' + text_appendix}
+    if images or pdfs:
+        content = []
+        for _name, data in pdfs:
+            content.append({'type': 'document', 'source': {'type': 'base64', 'media_type': 'application/pdf', 'data': data}})
+        for mime, data in images:
+            content.append({'type': 'image', 'source': {'type': 'base64', 'media_type': mime, 'data': data}})
+        content.append({'type': 'text', 'text': clean[-1]['content']})
         clean[-1] = {'role': 'user', 'content': content}
     body = dict(model=model, max_tokens=16384, messages=clean, stream=True)
     if system:
@@ -825,13 +959,17 @@ def anthropic_request_body(msg):
 def gemini_request_body(msg):
     model, effort, clean, system = clean_messages(msg)
     images = clean_images(msg)
+    pdfs, text_appendix = clean_files(msg)
+    if text_appendix:
+        clean[-1] = {'role': 'user', 'content': clean[-1]['content'] + '\n\n' + text_appendix}
     contents = [
         dict(role='model' if item['role'] == 'assistant' else 'user', parts=[dict(text=item['content'])])
         for item in clean
     ]
-    if images:
-        for mime, data in images:
-            contents[-1]['parts'].append({'inlineData': {'mimeType': mime, 'data': data}})
+    for _name, data in pdfs:
+        contents[-1]['parts'].append({'inlineData': {'mimeType': 'application/pdf', 'data': data}})
+    for mime, data in images:
+        contents[-1]['parts'].append({'inlineData': {'mimeType': mime, 'data': data}})
     body = dict(contents=contents)
     if system:
         body['systemInstruction'] = dict(parts=[dict(text=system)])
@@ -847,6 +985,9 @@ def gemini_request_body(msg):
 
 def gigachat_request_body(msg):
     model, effort, clean, system = clean_messages(msg)
+    _pdfs, text_appendix = clean_files(msg)
+    if text_appendix:
+        clean[-1] = {'role': 'user', 'content': clean[-1]['content'] + '\n\n' + text_appendix}
     messages = ([dict(role='system', content=system)] if system else []) + clean
     body = dict(model=model, messages=messages, stream=True)
     if effort:
@@ -1084,11 +1225,19 @@ def voice_summary(vault):
     }
 
 
-def trigger_windows_dictation():
-    """Open or toggle built-in Windows 10/11 voice typing (Win+H) via atomic SendInput."""
-    if sys.platform != 'win32':
-        raise Problem('voice_unavailable')
-    time.sleep(0.05)
+def build_win_input_struct():
+    """Return Win32 INPUT ctypes struct with exact 40-byte x64 / 28-byte x86 layout."""
+    ulong_ptr = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ('dx', ctypes.c_long),
+            ('dy', ctypes.c_long),
+            ('mouseData', ctypes.c_ulong),
+            ('dwFlags', ctypes.c_ulong),
+            ('time', ctypes.c_ulong),
+            ('dwExtraInfo', ulong_ptr),
+        ]
 
     class KEYBDINPUT(ctypes.Structure):
         _fields_ = [
@@ -1096,11 +1245,22 @@ def trigger_windows_dictation():
             ('wScan', ctypes.c_ushort),
             ('dwFlags', ctypes.c_ulong),
             ('time', ctypes.c_ulong),
-            ('dwExtraInfo', ctypes.POINTER(ctypes.c_ulong)),
+            ('dwExtraInfo', ulong_ptr),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ('uMsg', ctypes.c_ulong),
+            ('wParamL', ctypes.c_ushort),
+            ('wParamH', ctypes.c_ushort),
         ]
 
     class _INPUT_UNION(ctypes.Union):
-        _fields_ = [('ki', KEYBDINPUT)]
+        _fields_ = [
+            ('mi', MOUSEINPUT),
+            ('ki', KEYBDINPUT),
+            ('hi', HARDWAREINPUT),
+        ]
 
     class INPUT(ctypes.Structure):
         _fields_ = [
@@ -1108,18 +1268,26 @@ def trigger_windows_dictation():
             ('u', _INPUT_UNION),
         ]
 
+    return INPUT, KEYBDINPUT
+
+
+def trigger_windows_dictation():
+    """Open or toggle built-in Windows 10/11 voice typing (Win+H) via atomic SendInput."""
+    if sys.platform != 'win32':
+        raise Problem('voice_unavailable')
+    time.sleep(0.05)
+
+    INPUT, KEYBDINPUT = build_win_input_struct()
     input_keyboard = 1
     keyeventf_extended = 0x0001
     keyeventf_keyup = 0x0002
     vk_lwin = 0x5B
     vk_h = 0x48
-    extra = ctypes.c_ulong(0)
-    extra_ptr = ctypes.pointer(extra)
 
     def make_key(vk, flags):
         inp = INPUT()
         inp.type = input_keyboard
-        inp.u.ki = KEYBDINPUT(vk, 0, flags, 0, extra_ptr)
+        inp.u.ki = KEYBDINPUT(vk, 0, flags, 0, 0)
         return inp
 
     seq = (INPUT * 4)(

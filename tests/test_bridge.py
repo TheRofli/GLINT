@@ -163,6 +163,66 @@ class RequestBodyTests(unittest.TestCase):
         with self.assertRaises(bridge.Problem):
             bridge.request_body(bad)
 
+    def test_files_pdf_xlsx_docx_and_text(self):
+        import io, zipfile
+        # PDF native parts
+        pdf_b64 = base64.b64encode(b'%PDF-1.4\nfakepdf').decode()
+        pdf_msg = {
+            'model': 'gpt-6.2-sol',
+            'input': [{'role': 'user', 'content': 'Разбери PDF'}],
+            'files': [{'name': 'report.pdf', 'mime': 'application/pdf', 'data': pdf_b64}],
+        }
+        oa = bridge.request_body(pdf_msg)
+        self.assertEqual(oa['input'][0]['content'][1]['type'], 'input_file')
+        self.assertEqual(oa['input'][0]['content'][1]['filename'], 'report.pdf')
+        an = bridge.anthropic_request_body(pdf_msg)
+        self.assertEqual(an['messages'][0]['content'][0]['type'], 'document')
+        gm = bridge.gemini_request_body(pdf_msg)
+        self.assertEqual(gm['contents'][0]['parts'][1]['inlineData']['mimeType'], 'application/pdf')
+
+        # In-memory .xlsx
+        xbuf = io.BytesIO()
+        with zipfile.ZipFile(xbuf, 'w') as zf:
+            zf.writestr('xl/sharedStrings.xml', '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Товар</t></si><si><t>Цена</t></si></sst>')
+            zf.writestr('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row><row><c t="inlineStr"><is><t>Ассет</t></is></c><c><v>199</v></c></row></sheetData></worksheet>')
+        xlsx_b64 = base64.b64encode(xbuf.getvalue()).decode()
+        xmsg = {
+            'model': 'GigaChat-2-Max',
+            'input': [{'role': 'user', 'content': 'Посчитай'}],
+            'files': [{'name': 'prices.xlsx', 'mime': bridge.XLSX_MIME, 'data': xlsx_b64}],
+        }
+        gc = bridge.gigachat_request_body(xmsg)
+        self.assertIn('Товар | Цена', gc['messages'][0]['content'])
+        self.assertIn('Ассет | 199', gc['messages'][0]['content'])
+
+        # In-memory .docx
+        dbuf = io.BytesIO()
+        with zipfile.ZipFile(dbuf, 'w') as zf:
+            zf.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Привет из Word</w:t></w:r></w:p></w:body></w:document>')
+        docx_b64 = base64.b64encode(dbuf.getvalue()).decode()
+        dmsg = {
+            'model': 'gpt-6.2-sol',
+            'input': [{'role': 'user', 'content': 'Перескажи'}],
+            'files': [{'name': 'doc.docx', 'mime': bridge.DOCX_MIME, 'data': docx_b64}],
+        }
+        oa_d = bridge.request_body(dmsg)
+        self.assertIn('Привет из Word', oa_d['input'][0]['content'])
+
+        # Plain text
+        tmsg = {
+            'model': 'gpt-6.2-sol',
+            'input': [{'role': 'user', 'content': 'Проверь'}],
+            'files': [{'name': 'notes.csv', 'mime': 'text/csv', 'text': 'a,b\n1,2'}],
+        }
+        self.assertIn('a,b\n1,2', bridge.request_body(tmsg)['input'][0]['content'])
+
+    def test_win_input_struct_size(self):
+        import ctypes, sys
+        if sys.platform == 'win32':
+            INPUT, _KEYBDINPUT = bridge.build_win_input_struct()
+            expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+            self.assertEqual(ctypes.sizeof(INPUT), expected)
+
 
 class StreamTests(unittest.TestCase):
     def collect(self, fn, events):
