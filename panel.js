@@ -127,7 +127,8 @@ $('#mpEffortBack').append(searchIcon('back', 16));
 $('#mpConnectBack').append(searchIcon('back', 16));
 $('#refreshModelsBtn').append(searchIcon('refresh', 15));
 $$('.miIcon[data-icon]').forEach(node => node.append(searchIcon(node.dataset.icon, 16)));
-$$('.providerCard').forEach(card => card.querySelector('.cardIcon').append(providerIcon(card.dataset.card, 17)));
+$$('.providerCard[data-card]').forEach(card => card.querySelector('.cardIcon')?.append(providerIcon(card.dataset.card, 17)));
+$('#groqCardIcon')?.append(searchIcon('mic', 16));
 
 function setSendIcon(mode) {
   if (sendIconMode === mode) return;
@@ -1400,6 +1401,9 @@ async function loadPrefs() {
 async function init(msg) {
   if (initialized || msg.type !== 'init') return;
   initialized = true;
+  if (msg.hostKind) hostKind = msg.hostKind;
+  document.documentElement.dataset.host = hostKind;
+  $('#closeBtn').hidden = hostKind !== 'overlay';
   panelMode = msg.mode || (msg.term ? 'search' : 'page');
   searchTerm = msg.term || '';
   searchEngine = msg.engine || 'yandex';
@@ -1441,6 +1445,8 @@ async function connectToHost() {
 
   if (window.top !== window && /^#[a-f0-9-]{36}$/.test(location.hash)) {
     hostKind = 'overlay';
+    document.documentElement.dataset.host = hostKind;
+    $('#closeBtn').hidden = false;
     const tab = await chrome.runtime.sendMessage({ type: 'owner' });
     if (!Number.isInteger(tab)) return;
     source = chrome.tabs.connect(tab, { name: 'panel/' + location.hash.slice(1), frameId: 0 });
@@ -1451,10 +1457,24 @@ async function connectToHost() {
 
   // Standalone mode: native chrome.sidePanel or floating dock popup window
   hostKind = location.hash === '#window' ? 'window' : 'sidepanel';
-  document.body.style.borderLeft = 'none';
+  document.documentElement.dataset.host = hostKind;
+  $('#closeBtn').hidden = true;
   source = chrome.runtime.connect({ name: 'standalone-panel:' + hostKind });
   source.onMessage.addListener(handleHostMsg);
   source.onDisconnect.addListener(() => { void chrome.runtime.lastError; disconnect(); });
+
+  // Resilience: if service worker takes >500ms to reply with init, boot locally and request context.
+  setTimeout(() => {
+    if (!initialized) {
+      init({
+        type: 'init',
+        mode: 'page',
+        dark: matchMedia('(prefers-color-scheme: dark)').matches,
+        hostKind,
+      });
+      try { source?.postMessage({ type: 'getContext' }); } catch {}
+    }
+  }, 500);
 }
 
 // Event wiring

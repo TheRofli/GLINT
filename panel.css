@@ -148,6 +148,11 @@ header {
   padding: 12px 14px 4px;
   min-height: 46px;
 }
+:root[data-host="sidepanel"] body, :root[data-host="window"] body { border-left: none; }
+:root[data-host="sidepanel"] header, :root[data-host="window"] header {
+  padding: 6px 14px 2px;
+  min-height: 38px;
+}
 .headLeft, .headRight { display: flex; align-items: center; gap: 6px; }
 .viewTitle {
   font-family: var(--font-sans);
