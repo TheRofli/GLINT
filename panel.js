@@ -5,41 +5,12 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const HOST = 'local.search_gpt.panel';
 const PROVIDERS = ['openai', 'anthropic', 'gemini', 'gigachat'];
 const PROVIDER_META = {
-  openai: {
-    label: 'ChatGPT',
-    usageUrl: 'https://chatgpt.com/settings/usage',
-    usageLabel: 'Лимиты ↗',
-    connectHint: 'Вход через браузер (Sign in with ChatGPT OAuth). API-ключ не нужен.',
-  },
-  anthropic: {
-    label: 'Claude',
-    keyUrl: 'https://console.anthropic.com/settings/keys',
-    usageUrl: 'https://console.anthropic.com/settings/billing',
-    usageLabel: 'Биллинг ↗',
-    placeholder: 'sk-ant-api03-...',
-    connectHint: 'Открой Anthropic Console в браузере, создай ключ и вставь ниже. Он шифруется через Windows DPAPI.',
-  },
-  gemini: {
-    label: 'Gemini',
-    keyUrl: 'https://aistudio.google.com/apikey',
-    usageUrl: 'https://aistudio.google.com/apikey',
-    usageLabel: 'AI Studio ↗',
-    placeholder: 'AIza...',
-    connectHint: 'Открой Google AI Studio в браузере, скопируй API-ключ и вставь ниже. Он шифруется через Windows DPAPI.',
-  },
-  gigachat: {
-    label: 'GigaChat',
-    keyUrl: 'https://developers.sber.ru/studio/workspaces',
-    usageUrl: 'https://developers.sber.ru/studio/workspaces',
-    usageLabel: 'Кабинет ↗',
-    placeholder: 'Authorization Key (Base64)',
-    connectHint: 'Открой Сбер Studio в браузере, скопируй Authorization Key или client_id:client_secret.',
-  },
+  openai: { label: 'ChatGPT', usageUrl: 'https://chatgpt.com/settings/usage', usageLabel: 'Лимиты ↗', connectHint: 'Вход через браузер (Sign in with ChatGPT OAuth). API-ключ не нужен.' },
+  anthropic: { label: 'Claude', keyUrl: 'https://console.anthropic.com/settings/keys', usageUrl: 'https://console.anthropic.com/settings/billing', usageLabel: 'Биллинг ↗', placeholder: 'sk-ant-api03-...', connectHint: 'Открой Anthropic Console в браузере, создай ключ и вставь ниже.' },
+  gemini: { label: 'Gemini', keyUrl: 'https://aistudio.google.com/apikey', usageUrl: 'https://aistudio.google.com/apikey', usageLabel: 'AI Studio ↗', placeholder: 'AIza...', connectHint: 'Открой Google AI Studio в браузере, скопируй API-ключ и вставь ниже.' },
+  gigachat: { label: 'GigaChat', keyUrl: 'https://developers.sber.ru/studio/workspaces', usageUrl: 'https://developers.sber.ru/studio/workspaces', usageLabel: 'Кабинет ↗', placeholder: 'Authorization Key (Base64)', connectHint: 'Открой Сбер Studio в браузере, скопируй Authorization Key или client_id:client_secret.' },
 };
-const EFFORT_LABELS = {
-  none: 'None', minimal: 'Min', low: 'Low', medium: 'Med',
-  high: 'High', xhigh: 'X-High', max: 'Max', '': 'Авто',
-};
+const EFFORT_LABELS = { none: 'None', minimal: 'Min', low: 'Low', medium: 'Med', high: 'High', xhigh: 'X-High', max: 'Max', '': 'Авто' };
 const QUICK_CHIPS = [
   ['Короче', 'Суммируй ответ в 3–4 коротких пунктах.'],
   ['На примерах', 'Покажи на 2 конкретных примерах.'],
@@ -67,11 +38,12 @@ const modelPill = $('#modelPill');
 const modelPillLogo = $('#modelPillLogo');
 const modelPillLabel = $('#modelPillLabel');
 const modelPopover = $('#modelPopover');
+const mpModelsPage = $('#mpModelsPage');
+const mpEffortPage = $('#mpEffortPage');
 const mpProvidersPage = $('#mpProvidersPage');
-const mpConfigPage = $('#mpConfigPage');
 const mpConnectPage = $('#mpConnectPage');
+const mpModelList = $('#mpModelList');
 const mpProviderList = $('#mpProviderList');
-const modelEl = $('#model');
 const effortPillsEl = $('#effortPills');
 const attachBar = $('#attachBar');
 const attachIconEl = $('#attachIcon');
@@ -80,6 +52,7 @@ const inputEl = $('#promptInput');
 const voiceBtn = $('#voiceBtn');
 const sendBtn = $('#send');
 const scrollDownBtn = $('#scrollDownBtn');
+const voicePrefEl = $('#pref-voice');
 
 let source = null;
 let wire = null;
@@ -95,11 +68,12 @@ let pageContext = null;
 let attached = true;
 let attachByDefault = true;
 let autoSend = true;
+let voiceProvider = 'auto'; // 'auto' | 'openai' | 'gemini' | 'browser'
 let systemDark = true;
 let themeMode = 'dark';
 let isWide = false;
 let activeProvider = 'openai';
-let configProvider = 'openai';
+let effortTarget = { provider: 'openai', modelId: '', label: '', levels: [] };
 let connectTargetProvider = 'anthropic';
 let modelsByProvider = {};
 let effortByModel = {};
@@ -118,9 +92,12 @@ let lastChips = null;
 let lastRetryBtn = null;
 let lastUserPrompt = '';
 let tickTimer = 0;
-let recognition = null;
-let recording = false;
 let sendIconMode = '';
+let recognition = null;
+let mediaRecorder = null;
+let mediaStream = null;
+let audioChunks = [];
+let recording = false;
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -129,7 +106,7 @@ function el(tag, cls, text) {
   return n;
 }
 
-// Immediately hydrate ALL static icons (fixes blank Send button!)
+// Immediately hydrate icons
 $('#backBtn').append(searchIcon('back', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
 $('#closeBtn').append(searchIcon('close', 17));
@@ -137,8 +114,7 @@ $('#detachBtn').append(searchIcon('close', 14));
 $('#plusBtn').append(searchIcon('plus', 19));
 $('#voiceBtn').append(searchIcon('mic', 17));
 $('#scrollDownBtn').append(searchIcon('down', 16));
-$('#mpOpenSettings').append(searchIcon('sliders', 15));
-$('#mpConfigBack').append(searchIcon('back', 16));
+$('#mpEffortBack').append(searchIcon('back', 16));
 $('#mpConnectBack').append(searchIcon('back', 16));
 $('#refreshModelsBtn').append(searchIcon('refresh', 15));
 $$('.miIcon[data-icon]').forEach(node => node.append(searchIcon(node.dataset.icon, 16)));
@@ -150,7 +126,7 @@ function setSendIcon(mode) {
   const generating = mode === 'stop';
   sendBtn.title = generating ? 'Остановить' : 'Отправить';
   sendBtn.setAttribute('aria-label', sendBtn.title);
-  sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'kiteMark', generating ? 13 : 17));
+  sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'curvedSend', generating ? 13 : 18));
 }
 setSendIcon('send');
 
@@ -201,6 +177,7 @@ function buildPageSuggestions() {
   ];
 }
 
+// Expressive Google Sans Flex / Roboto Flex contrasting greeting (thin narrow + bold wide slanted!)
 function renderGreetingAndSuggestions() {
   const email = providersState.openai?.hint || '';
   let name = '';
@@ -208,12 +185,15 @@ function renderGreetingAndSuggestions() {
     const raw = email.split('@')[0].split(/[._-]/)[0];
     if (raw && raw.length >= 2 && raw.length <= 18) name = raw[0].toUpperCase() + raw.slice(1);
   }
-  greetingEl.textContent = '';
-  greetingEl.append(
-    document.createTextNode(name ? `Привет, ${name}!` : 'Привет!'),
-    document.createElement('br'),
-    document.createTextNode('Чем помочь сегодня?')
-  );
+  const line1 = el('span', 'greetLine');
+  if (name) {
+    line1.append(el('span', 'greetThin', 'Привет,'), el('span', 'greetBold', name + '!'));
+  } else {
+    line1.append(el('span', 'greetBold', 'Привет!'));
+  }
+  const line2 = el('span', 'greetLine');
+  line2.append(el('span', 'greetThin', 'Чем помочь'), el('span', 'greetAccent', 'сегодня?'));
+  greetingEl.replaceChildren(line1, line2);
 
   suggestionsEl.replaceChildren();
   for (const [label, prompt] of buildPageSuggestions()) {
@@ -221,10 +201,7 @@ function renderGreetingAndSuggestions() {
     btn.type = 'button';
     btn.addEventListener('click', e => {
       if (!e.isTrusted) return;
-      if (!anyConnected()) {
-        openModelPopover('providers');
-        return;
-      }
+      if (!anyConnected()) { openModelPopover('providers'); return; }
       attached = true;
       updateAttachUi();
       inputEl.value = prompt;
@@ -242,7 +219,7 @@ function updateAttachUi() {
   const show = attached && (hasSearch || hasPage);
   attachBar.hidden = !show;
   if (show) {
-    attachIconEl.replaceChildren(searchIcon(siteIconName(), 18));
+    attachIconEl.replaceChildren(searchIcon(siteIconName(), 17));
     if (hasSearch) attachTitleEl.textContent = searchTerm;
     else if (pageContext.selection) attachTitleEl.textContent = `Выделение · ${pageContext.domain || pageContext.title}`;
     else attachTitleEl.textContent = pageContext.title || pageContext.domain;
@@ -261,9 +238,7 @@ function buildSystemPrompt() {
   }
   if (panelMode === 'search' && pageResults.length) {
     const lines = [`Запрос в ${searchEngine === 'google' ? 'Google' : 'Яндексе'}: «${searchTerm}».`];
-    pageResults.forEach((r, i) => {
-      lines.push(`${i + 1}. ${r.title}${r.domain ? ` (${r.domain})` : ''}${r.snippet ? ' — ' + r.snippet : ''}`);
-    });
+    pageResults.forEach((r, i) => lines.push(`${i + 1}. ${r.title}${r.domain ? ` (${r.domain})` : ''}${r.snippet ? ' — ' + r.snippet : ''}`));
     return lines.join('\n');
   }
   return '';
@@ -279,16 +254,19 @@ function closePopovers() {
 }
 
 function setPopoverPage(page) {
+  mpModelsPage.hidden = page !== 'models';
+  mpEffortPage.hidden = page !== 'effort';
   mpProvidersPage.hidden = page !== 'providers';
-  mpConfigPage.hidden = page !== 'config';
   mpConnectPage.hidden = page !== 'connect';
-  if (page === 'providers') renderProviderPopoverList();
+  if (page === 'models') renderModelsList();
+  else if (page === 'providers') renderInitialProvidersList();
 }
 
-function openModelPopover(page = 'providers') {
+function openModelPopover(forcePage) {
   closePopovers();
   modelPopover.hidden = false;
   modelPill.setAttribute('aria-expanded', 'true');
+  const page = forcePage || (anyConnected() ? 'models' : 'providers');
   setPopoverPage(page);
 }
 
@@ -300,7 +278,7 @@ function setView(view) {
   settingsView.hidden = view !== 'settings';
   backBtn.hidden = view === 'chat';
   viewTitleEl.hidden = view === 'chat';
-  viewTitleEl.textContent = view === 'history' ? 'История' : (view === 'settings' ? 'Подключения' : '');
+  viewTitleEl.textContent = view === 'history' ? 'История' : (view === 'settings' ? 'Провайдеры' : '');
   $('#composerFooter').hidden = view !== 'chat';
   scrollDownBtn.hidden = view !== 'chat' || isNearBottom(180);
   if (view === 'history') renderHistoryList();
@@ -334,13 +312,16 @@ function getModelAndEffortFor(provider) {
   if (!st.connected || !list.length) return { model: null, effort: '' };
   const savedModel = modelsByProvider[provider];
   const m = list.find(x => x.id === savedModel) || list.find(x => (x.levels || []).includes('low')) || list[0];
-  const values = m.levels || [];
-  const key = provider + ':' + m.id;
+  return { model: m, effort: getEffortFor(provider, m) };
+}
+
+function getEffortFor(provider, model) {
+  if (!model) return '';
+  const values = model.levels || [];
+  const key = provider + ':' + model.id;
   const savedEff = effortByModel[key];
-  const effort = (savedEff !== undefined && (savedEff === '' || values.includes(savedEff)))
-    ? savedEff
-    : (values.includes('low') ? 'low' : (values.includes('medium') ? 'medium' : ''));
-  return { model: m, effort };
+  if (savedEff !== undefined && (savedEff === '' || values.includes(savedEff))) return savedEff;
+  return values.includes('low') ? 'low' : (values.includes('medium') ? 'medium' : '');
 }
 
 function shortModelLabel(provider, model) {
@@ -349,14 +330,14 @@ function shortModelLabel(provider, model) {
     .replace(/^Claude\s+/i, '')
     .replace(/^Gemini\s+/i, '')
     .replace(/^GigaChat-/i, 'Giga ')
-    .slice(0, 16);
+    .slice(0, 18);
 }
 
 function updateModelPill() {
   const st = getCurrentProviderState();
   if (!st.connected || !(st.models && st.models.length)) {
     modelPillLogo.hidden = true;
-    modelPillLabel.textContent = anyConnected() ? 'Модель' : 'Модели';
+    modelPillLabel.textContent = anyConnected() ? 'Модель' : 'Подключить';
     return;
   }
   const { model, effort } = getModelAndEffortFor(activeProvider);
@@ -366,111 +347,118 @@ function updateModelPill() {
   modelPillLabel.textContent = effort ? `${name} · ${EFFORT_LABELS[effort] || effort}` : name;
 }
 
-function renderProviderPopoverList() {
+// Page 1 (when connected): Direct Models List across all connected providers + right-side Effort trigger!
+function renderModelsList() {
+  mpModelList.replaceChildren();
+  const activePair = getModelAndEffortFor(activeProvider);
+
+  for (const p of PROVIDERS) {
+    const st = providersState[p];
+    if (!st?.connected || !(st.models && st.models.length)) continue;
+
+    for (const m of st.models) {
+      const isActive = p === activeProvider && activePair.model?.id === m.id;
+      const row = el('div', 'mpItemRow' + (isActive ? ' active' : ''));
+
+      const mainBtn = el('button', 'mpRowMain m3-layer');
+      mainBtn.type = 'button';
+      const badge = el('span', 'mpLogoBadge');
+      badge.dataset.p = p;
+      badge.append(providerIcon(p, 16));
+
+      const textWrap = el('span', 'mpRowText');
+      textWrap.append(el('span', 'mpRowTitle', m.label || m.id));
+      textWrap.append(el('span', 'mpRowSub', PROVIDER_META[p].label));
+      mainBtn.append(badge, textWrap);
+
+      if (isActive) {
+        const chk = el('span', 'mpRowCheck');
+        chk.append(searchIcon('tick', 15));
+        mainBtn.append(chk);
+      }
+
+      mainBtn.addEventListener('click', async e => {
+        if (!e.isTrusted) return;
+        activeProvider = p;
+        modelsByProvider[p] = m.id;
+        await chrome.storage.local.set({ activeProvider, modelsByProvider }).catch(() => {});
+        updateModelPill();
+        syncControls();
+        closePopovers();
+      });
+
+      row.append(mainBtn);
+
+      // Right-side Effort submenu button
+      const levels = m.levels || [];
+      if (levels.length) {
+        const curEff = getEffortFor(p, m);
+        const effBtn = el('button', 'mpEffortBtn m3-layer', EFFORT_LABELS[curEff] || 'Авто');
+        effBtn.type = 'button';
+        effBtn.title = 'Уровень рассуждения';
+        effBtn.append(searchIcon('chevronRight', 13));
+        effBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          if (!e.isTrusted) return;
+          openEffortSubmenu(p, m);
+        });
+        row.append(effBtn);
+      }
+
+      mpModelList.append(row);
+    }
+  }
+}
+
+function openEffortSubmenu(provider, model) {
+  effortTarget = { provider, modelId: model.id, label: model.label || model.id, levels: model.levels || [] };
+  $('#mpEffortLogo').replaceChildren(providerIcon(provider, 16));
+  $('#mpEffortTitle').textContent = effortTarget.label;
+  renderEffortPills();
+  setPopoverPage('effort');
+}
+
+function renderEffortPills() {
+  const key = effortTarget.provider + ':' + effortTarget.modelId;
+  const savedEff = effortByModel[key];
+  const cur = (savedEff !== undefined && (savedEff === '' || effortTarget.levels.includes(savedEff)))
+    ? savedEff
+    : (effortTarget.levels.includes('low') ? 'low' : (effortTarget.levels.includes('medium') ? 'medium' : ''));
+  effortPillsEl.replaceChildren();
+  for (const val of ['', ...effortTarget.levels]) {
+    const btn = el('button', 'effortPill m3-layer' + (val === cur ? ' active' : ''), EFFORT_LABELS[val] || val);
+    btn.type = 'button';
+    btn.addEventListener('click', async e => {
+      if (!e.isTrusted) return;
+      activeProvider = effortTarget.provider;
+      modelsByProvider[effortTarget.provider] = effortTarget.modelId;
+      effortByModel[key] = val;
+      await chrome.storage.local.set({ activeProvider, modelsByProvider, effortByModel }).catch(() => {});
+      updateModelPill();
+      renderEffortPills();
+    });
+    effortPillsEl.append(btn);
+  }
+}
+
+// Page 3 (shown ONLY when 0 providers connected): First-time connect list
+function renderInitialProvidersList() {
   mpProviderList.replaceChildren();
   for (const p of PROVIDERS) {
     const meta = PROVIDER_META[p];
-    const st = providersState[p] || {};
-    const isActive = p === activeProvider && !!st.connected;
-    const row = el('div', 'mpProviderRow' + (isActive ? ' active' : ''));
-
+    const row = el('div', 'mpItemRow');
     const mainBtn = el('button', 'mpRowMain m3-layer');
     mainBtn.type = 'button';
     const badge = el('span', 'mpLogoBadge');
     badge.dataset.p = p;
-    badge.append(providerIcon(p, 19));
-
+    badge.append(providerIcon(p, 18));
     const textWrap = el('span', 'mpRowText');
     textWrap.append(el('span', 'mpRowTitle', meta.label));
-    let sub = 'Подключить через браузер';
-    if (st.connected) {
-      const { model, effort } = getModelAndEffortFor(p);
-      sub = model ? `${shortModelLabel(p, model)}${effort ? ' · ' + (EFFORT_LABELS[effort] || effort) : ''}` : 'Подключён';
-    }
-    textWrap.append(el('span', 'mpRowSub', sub));
+    textWrap.append(el('span', 'mpRowSub', p === 'openai' ? 'Вход через браузер' : 'API-ключ'));
     mainBtn.append(badge, textWrap);
-
-    if (isActive) {
-      const chk = el('span', 'mpRowCheck');
-      chk.append(searchIcon('tick', 16));
-      mainBtn.append(chk);
-    }
-
-    mainBtn.addEventListener('click', async e => {
-      if (!e.isTrusted) return;
-      if (st.connected) {
-        await switchProvider(p);
-        closePopovers();
-      } else {
-        openConnectSheet(p);
-      }
-    });
-
-    row.append(mainBtn);
-
-    if (st.connected) {
-      const cfgBtn = el('button', 'mpRowAction m3-layer');
-      cfgBtn.type = 'button';
-      cfgBtn.title = `Настроить ${meta.label}`;
-      cfgBtn.append(searchIcon('chevronRight', 16));
-      cfgBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        if (!e.isTrusted) return;
-        openConfigSheet(p);
-      });
-      row.append(cfgBtn);
-    } else {
-      row.append(el('span', 'mpConnectBadge', 'Вход'));
-    }
-
+    mainBtn.addEventListener('click', e => { if (e.isTrusted) openConnectSheet(p); });
+    row.append(mainBtn, el('span', 'mpConnectBadge', 'Вход'));
     mpProviderList.append(row);
-  }
-}
-
-function openConfigSheet(provider) {
-  configProvider = provider;
-  const meta = PROVIDER_META[provider];
-  const st = providersState[provider] || {};
-  $('#mpConfigLogo').replaceChildren(providerIcon(provider, 16));
-  $('#mpConfigTitle').textContent = meta.label;
-  $('#mpUsageLink').href = meta.usageUrl;
-  $('#mpUsageLink').textContent = meta.usageLabel;
-
-  const list = st.models || [];
-  if (list.length) {
-    modelEl.replaceChildren(...list.map(m => new Option(m.label || m.id, m.id)));
-    const { model } = getModelAndEffortFor(provider);
-    if (model) modelEl.value = model.id;
-    modelEl.disabled = !!busy;
-  } else {
-    modelEl.replaceChildren(new Option('Нет моделей', ''));
-    modelEl.disabled = true;
-  }
-  renderEffortPillsFor(provider);
-  setPopoverPage('config');
-}
-
-function renderEffortPillsFor(provider) {
-  const st = providersState[provider] || {};
-  const list = st.models || [];
-  const selected = list[modelEl.selectedIndex] || list[0];
-  const values = (selected && selected.levels) || [];
-  const { effort: cur } = getModelAndEffortFor(provider);
-  effortPillsEl.replaceChildren();
-  for (const val of ['', ...values]) {
-    const btn = el('button', 'effortPill m3-layer' + (val === cur ? ' active' : ''), EFFORT_LABELS[val] || val);
-    btn.type = 'button';
-    btn.addEventListener('click', e => {
-      if (!e.isTrusted) return;
-      if (!selected) return;
-      const key = provider + ':' + selected.id;
-      effortByModel[key] = val;
-      chrome.storage.local.set({ effortByModel }).catch(() => {});
-      renderEffortPillsFor(provider);
-      updateModelPill();
-      renderProviderPopoverList();
-    });
-    effortPillsEl.append(btn);
   }
 }
 
@@ -480,7 +468,6 @@ function openConnectSheet(provider) {
   $('#mpConnectLogo').replaceChildren(providerIcon(provider, 16));
   $('#mpConnectTitle').textContent = meta.label;
   $('#mpConnectHint').textContent = meta.connectHint;
-
   const isOauth = provider === 'openai';
   const isGiga = provider === 'gigachat';
   $('#mpOpenaiOauthBtn').hidden = !isOauth;
@@ -488,7 +475,6 @@ function openConnectSheet(provider) {
   $('#mpConnectFields').hidden = isOauth;
   $('#mpGigaScope').hidden = !isGiga;
   $('#mpGigaTlsRow').hidden = !isGiga;
-
   if (!isOauth) {
     $('#mpBrowserLink').href = meta.keyUrl;
     $('#mpBrowserLink').textContent = `Открыть ${meta.label} в браузере ↗`;
@@ -508,27 +494,21 @@ function updateProviderUi() {
     }
     if (p === 'openai') {
       $('#hint-openai').textContent = st.connected
-        ? (st.hint ? `Аккаунт: ${st.hint}. Используется подписка.` : 'Подписка ChatGPT подключена.')
+        ? (st.hint ? `Аккаунт: ${st.hint}. Подписка ChatGPT.` : 'Подписка ChatGPT подключена.')
         : PROVIDER_META.openai.connectHint;
       $('#btn-openai-login').hidden = !!st.connected;
       $('#btn-openai-logout').hidden = !st.connected;
       $('#link-openai-usage').hidden = !st.connected;
     } else if (p === 'anthropic') {
-      $('#hint-anthropic').textContent = st.connected
-        ? `Ключ: ${st.hint || 'активен'}. Зашифрован в Windows DPAPI.`
-        : 'Anthropic API. Ключ шифруется локально через Windows DPAPI.';
+      $('#hint-anthropic').textContent = st.connected ? `Ключ: ${st.hint || 'активен'}.` : PROVIDER_META.anthropic.connectHint;
       $('#form-anthropic').hidden = !!st.connected;
       $('#connected-anthropic').hidden = !st.connected;
     } else if (p === 'gemini') {
-      $('#hint-gemini').textContent = st.connected
-        ? `Ключ: ${st.hint || 'активен'}. Зашифрован в Windows DPAPI.`
-        : 'Google AI Studio API. Поддерживает thinking и живой стрим.';
+      $('#hint-gemini').textContent = st.connected ? `Ключ: ${st.hint || 'активен'}.` : PROVIDER_META.gemini.connectHint;
       $('#form-gemini').hidden = !!st.connected;
       $('#connected-gemini').hidden = !st.connected;
     } else if (p === 'gigachat') {
-      $('#hint-gigachat').textContent = st.connected
-        ? `Scope: ${st.scope || st.hint || 'GIGACHAT_API_PERS'}. Токен обновляется сам.`
-        : 'Authorization Key или client_id:client_secret из Сбер Studio.';
+      $('#hint-gigachat').textContent = st.connected ? `Scope: ${st.scope || st.hint || 'GIGACHAT_API_PERS'}.` : PROVIDER_META.gigachat.connectHint;
       $('#form-gigachat').hidden = !!st.connected;
       $('#connected-gigachat').hidden = !st.connected;
       if (st.scope) $('#input-gigachat-scope').value = st.scope;
@@ -536,7 +516,6 @@ function updateProviderUi() {
     }
   }
   updateModelPill();
-  if (!modelPopover.hidden && !mpProvidersPage.hidden) renderProviderPopoverList();
   renderGreetingAndSuggestions();
 }
 
@@ -560,7 +539,7 @@ function syncControls() {
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
   sendBtn.disabled = !generating && !(canSend && inputEl.value.trim());
   setSendIcon(generating ? 'stop' : 'send');
-  $('#refreshModelsBtn').disabled = !!busy || !providersState[configProvider]?.connected;
+  $('#refreshModelsBtn').disabled = !!busy || !st.connected;
   if (lastRetryBtn) lastRetryBtn.disabled = !canSend;
   $$('.quickChip').forEach(b => { b.disabled = !canSend; });
 }
@@ -641,8 +620,7 @@ function renderHistoryList() {
     const meta = el('div', 'historyMeta');
     meta.append(el('div', 'historyTitle', chat.title));
     const dt = new Date(chat.updatedAt || Date.now());
-    const when = dt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' + (chat.modelLabel || PROVIDER_META[chat.provider]?.label || 'AI');
-    meta.append(el('div', 'historySub', when));
+    meta.append(el('div', 'historySub', dt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' + (chat.modelLabel || 'AI')));
     const del = el('button', 'iconBtn m3-layer');
     del.type = 'button';
     del.title = 'Удалить';
@@ -708,25 +686,21 @@ function finishDraft(complete, usage, elapsedMs) {
   if (!draft) return;
   const d = draft;
   draft = null;
-
   if (d.thinkingBox) {
     const sum = d.thinkingBox.querySelector('summary');
     if (sum) sum.textContent = 'Рассуждение';
     if (!d.thinkingText) d.thinkingBox.remove();
   }
   if (!d.text) { d.meta.remove(); d.answer.remove(); return; }
-
   renderMarkdown(d.answer, d.text, { streaming: false, makeCopyIcon: n => searchIcon(n, 12) });
   const tele = formatTelemetry(usage, elapsedMs);
   if (tele && d.teleEl) d.teleEl.textContent = tele;
   if (!complete && d.teleEl) d.teleEl.textContent = (tele ? tele + ' · ' : '') + 'прервано';
-
   if (complete) {
     history.push({ role: 'user', content: pending }, { role: 'assistant', content: d.text });
     pending = '';
     saveCurrentChat();
   }
-
   lastChips?.remove();
   lastChips = null;
   const tools = el('div', 'replyTools');
@@ -737,32 +711,22 @@ function finishDraft(complete, usage, elapsedMs) {
       setTimeout(() => b.replaceChildren(searchIcon('copy', 13), document.createTextNode('Копировать')), 1500);
     } catch { b.textContent = 'Ctrl+C'; }
   }, 'copy');
-
   if (complete) {
     lastRetryBtn = makeBtn(tools, 'Ещё раз', 'm3-layer', () => {
       const st = getCurrentProviderState();
       if (!st.connected || busy || pending || history.length < 2) return;
       pending = history[history.length - 2].content;
       history.splice(-2);
-      d.meta.remove();
-      d.thinkingBox?.remove();
-      d.answer.remove();
-      tools.remove();
-      lastChips?.remove();
-      lastChips = lastRetryBtn = null;
+      d.meta.remove(); d.thinkingBox?.remove(); d.answer.remove(); tools.remove();
+      lastChips?.remove(); lastChips = lastRetryBtn = null;
       ask();
     }, 'retry');
   }
   threadEl.append(tools);
-
   if (complete) {
     const chips = el('div', 'quickChips');
     for (const [label, prompt] of QUICK_CHIPS) {
-      makeBtn(chips, label, 'quickChip m3-layer', () => {
-        if (busy || pending) return;
-        inputEl.value = prompt;
-        submit();
-      });
+      makeBtn(chips, label, 'quickChip m3-layer', () => { if (!busy && !pending) { inputEl.value = prompt; submit(); } });
     }
     threadEl.append(chips);
     lastChips = chips;
@@ -775,8 +739,7 @@ function ask() {
   if (!pending || !st.connected || !model || busy) return;
   homeHero.hidden = true;
   if (lastRetryBtn) { lastRetryBtn.remove(); lastRetryBtn = null; }
-  lastChips?.remove();
-  lastChips = null;
+  lastChips?.remove(); lastChips = null;
 
   const meta = el('div', 'meta');
   meta.append(providerIcon(activeProvider, 13), el('span', 'modelName', model.label || model.id));
@@ -790,7 +753,7 @@ function ask() {
   thinkingBox.append(thinkingSummary, thinkingBody);
   thinkingBox.hidden = true;
 
-  const answer = el('div', 'answer streaming');
+  const answer = el('div', 'answer');
   threadEl.append(meta, thinkingBox, answer);
 
   const startedAt = performance.now();
@@ -801,13 +764,7 @@ function ask() {
     draft.teleEl.textContent = ((performance.now() - draft.startedAt) / 1000).toFixed(1) + 's';
   }, 150);
 
-  const packet = {
-    provider: activeProvider,
-    connection: st.connection,
-    model: model.id,
-    effort,
-    input: [...history, { role: 'user', content: pending }],
-  };
+  const packet = { provider: activeProvider, connection: st.connection, model: model.id, effort, input: [...history, { role: 'user', content: pending }] };
   const sys = buildSystemPrompt();
   if (sys) packet.system = sys;
   run('ask', packet);
@@ -830,9 +787,7 @@ function submit() {
 function newChat() {
   if (busy === 'ask') stop();
   closePopovers();
-  history = [];
-  currentChatId = '';
-  pending = '';
+  history = []; currentChatId = ''; pending = '';
   lastChips = lastRetryBtn = null;
   threadEl.replaceChildren();
   problemEl.hidden = true;
@@ -851,7 +806,8 @@ const REASONS = {
   denied: 'Провайдер отклонил доступ. Проверь тариф, ключ или регион.',
   login: 'Требуется повторный вход в ChatGPT.',
   auth_key: 'Неверный API-ключ или Authorization Key. Проверь настройки.',
-  tls: 'Ошибка TLS-сертификата GigaChat. Включи обход проверки сертификата НУЦ в настройках GigaChat.',
+  tls: 'Ошибка TLS-сертификата GigaChat. Включи обход проверки НУЦ в настройках GigaChat.',
+  voice_unavailable: 'Голосовой эндпоинт недоступен в этом тарифе — переключил на браузерное распознавание или выбери другой провайдер в настройках.',
   cancelled: 'Вход отменён.',
   expired: 'Время ожидания входа истекло.',
   busy: 'В другой панели уже идёт подключение.',
@@ -866,7 +822,7 @@ const REASONS = {
   effort: 'Этот уровень рассуждения не поддерживается моделью.',
   interrupted: 'Ответ прервался до завершения.',
   noText: 'Модель не прислала текстовый ответ.',
-  size: 'Диалог слишком длинный. Начни новый чат.',
+  size: 'Запрос слишком большой.',
   request: 'Провайдер отклонил запрос.',
   stopped: 'Остановлено.',
   internal: 'Ошибка локального модуля.',
@@ -879,11 +835,11 @@ function fail(code) {
   const actions = [];
   const st = getCurrentProviderState();
   if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings'), 'sliders', true]);
-  if (st.connected && pending) {
+  if (code === 'voice_unavailable') {
+    actions.push(['Выбрать голос', () => setView('settings'), 'mic', true]);
+  } else if (st.connected && pending) {
     actions.push(['Повторить', ask, 'retry', !actions.length]);
-    actions.push(['Изменить', () => {
-      inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus();
-    }, 'edit', false]);
+    actions.push(['Изменить', () => { inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus(); }, 'edit', false]);
   } else if (code === 'login') {
     actions.push(['Войти в ChatGPT', () => run('login', { provider: 'openai' }), 'openai', true]);
   } else {
@@ -903,7 +859,6 @@ async function onProvidersReady(msg, op) {
   busy = '';
   setStatus();
   applyProvidersPayload(msg);
-
   if (msg.type === 'ready' && msg.provider) {
     activeProvider = msg.provider;
     await chrome.storage.local.set({ activeProvider }).catch(() => {});
@@ -913,33 +868,20 @@ async function onProvidersReady(msg, op) {
     const first = PROVIDERS.find(p => providersState[p]?.connected);
     if (first) activeProvider = first;
   }
-
   updateProviderUi();
-
   if (op === 'connect') {
     if (msg.provider === 'anthropic') $('#input-anthropic-key').value = '';
     if (msg.provider === 'gemini') $('#input-gemini-key').value = '';
     if (msg.provider === 'gigachat') $('#input-gigachat-key').value = '';
     $('#mpKeyInput').value = '';
-    closePopovers();
-    setView('chat');
+    closePopovers(); setView('chat');
   }
-  if (op === 'login') {
-    closePopovers();
-    setView('chat');
-  }
-  if (op === 'models' && !modelPopover.hidden && !mpConfigPage.hidden) openConfigSheet(configProvider);
-
-  if (!anyConnected()) {
-    renderGreetingAndSuggestions();
-    syncControls();
-    return;
-  }
-
+  if (op === 'login') { closePopovers(); setView('chat'); }
+  if (op === 'models' && !modelPopover.hidden && !mpModelsPage.hidden) renderModelsList();
+  if (!anyConnected()) { renderGreetingAndSuggestions(); syncControls(); return; }
   problemEl.hidden = true;
   const st = getCurrentProviderState();
   if (st.error) { fail(st.error); return; }
-
   if (op === 'status' && panelMode === 'search' && pending && !history.length && autoSend) ask();
   renderGreetingAndSuggestions();
   syncControls();
@@ -951,16 +893,16 @@ function run(op, data = {}) {
   busy = op;
   problemEl.hidden = true;
   syncControls();
-  // Silent startup on 'status' — no annoying loading banner when opening the panel!
   if (op !== 'status') {
     const labels = {
       login: 'Заверши вход в браузере…',
       connect: 'Проверяю ключ…',
       models: 'Обновляю модели…',
       logout: 'Отключаю…',
+      transcribe: 'Распознаю голос…',
       ask: 'Думаю…',
     };
-    setStatus(labels[op] || 'Загрузка…');
+    setStatus(labels[op] || 'Работаю…');
     if (op === 'ask') scrollBottom();
   }
 
@@ -999,6 +941,16 @@ function run(op, data = {}) {
       }
       busy = '';
       setStatus();
+      if (msg.type === 'transcript') {
+        if (msg.text) {
+          const prefix = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
+          inputEl.value = prefix + msg.text;
+          resizeInput();
+          inputEl.focus();
+        }
+        syncControls();
+        return;
+      }
       if (msg.type === 'signedOut') {
         applyProvidersPayload(msg);
         if (!providersState[activeProvider]?.connected) {
@@ -1024,29 +976,75 @@ function run(op, data = {}) {
   } catch { disconnect(); fail('bridge'); }
 }
 
-function resizeInput() {
-  inputEl.style.height = 'auto';
-  inputEl.style.height = inputEl.scrollHeight + 'px';
-}
+function resizeInput() { inputEl.style.height = 'auto'; inputEl.style.height = inputEl.scrollHeight + 'px'; }
+function hidePanel() { if (recording) stopVoice(); closePopovers(); try { source?.postMessage({ type: 'hide' }); } catch {} }
 
-function hidePanel() {
-  if (recording) stopVoice();
-  closePopovers();
-  try { source?.postMessage({ type: 'hide' }); } catch {}
+// Voice Input: subscription-backed (OpenAI / Gemini) with browser Web Speech fallback
+function resolveVoiceProvider() {
+  if (voiceProvider === 'browser') return 'browser';
+  if (voiceProvider === 'openai' && providersState.openai?.connected) return 'openai';
+  if (voiceProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
+  if (voiceProvider === 'auto') {
+    if (activeProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
+    if (activeProvider === 'openai' && providersState.openai?.connected) return 'openai';
+    if (providersState.gemini?.connected) return 'gemini';
+    if (providersState.openai?.connected) return 'openai';
+  }
+  return 'browser';
 }
 
 function stopVoice() {
   recording = false;
   voiceBtn.classList.remove('recording');
   voiceBtn.setAttribute('aria-pressed', 'false');
+  voiceBtn.replaceChildren(searchIcon('mic', 17));
   try { recognition?.stop(); } catch {}
+  try { if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch {}
+  if (mediaStream) {
+    mediaStream.getTracks().forEach(t => t.stop());
+    mediaStream = null;
+  }
 }
 
-function toggleVoice() {
-  if (recording) return stopVoice();
+async function startVoiceViaProvider(provider) {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    return startBrowserSpeech();
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    notice('Нет доступа к микрофону', 'Разреши микрофон для этой вкладки и попробуй ещё раз.');
+    return;
+  }
+  audioChunks = [];
+  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+  mediaRecorder = new MediaRecorder(mediaStream, { mimeType: mime });
+  mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    const blob = new Blob(audioChunks, { type: mime });
+    audioChunks = [];
+    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+    if (!blob.size) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      if (!b64) return;
+      run('transcribe', { provider, audio_b64: b64, mime: mime.split(';')[0] });
+    };
+    reader.readAsDataURL(blob);
+  };
+  recording = true;
+  voiceBtn.classList.add('recording');
+  voiceBtn.setAttribute('aria-pressed', 'true');
+  voiceBtn.replaceChildren(searchIcon('waveform', 17));
+  mediaRecorder.start();
+}
+
+function startBrowserSpeech() {
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Speech) {
-    notice('Голосовой ввод недоступен', 'Этот браузер не поддерживает встроенное распознавание речи в панели.');
+    notice('Голосовой ввод недоступен', 'Выбери провайдера (ChatGPT или Gemini) в настройках голосового ввода.');
     return;
   }
   const baseText = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
@@ -1066,29 +1064,22 @@ function toggleVoice() {
   recording = true;
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
+  voiceBtn.replaceChildren(searchIcon('waveform', 17));
   try { recognition.start(); } catch { stopVoice(); }
 }
 
-async function switchProvider(target) {
-  if (busy) return;
-  if (!providersState[target]?.connected) {
-    openConnectSheet(target);
-    return;
-  }
-  activeProvider = target;
-  await chrome.storage.local.set({ activeProvider }).catch(() => {});
-  updateProviderUi();
-  if (!(providersState[target].models && providersState[target].models.length)) {
-    run('models', { provider: target });
-  }
-  syncControls();
+function toggleVoice() {
+  if (recording) return stopVoice();
+  const vp = resolveVoiceProvider();
+  if (vp === 'browser') startBrowserSpeech();
+  else startVoiceViaProvider(vp);
 }
 
 async function loadPrefs() {
   try {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode',
-      'autoSend', 'attachByDefault', 'recentChats', 'model',
+      'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
     ]);
     if (p.activeProvider && PROVIDERS.includes(p.activeProvider)) activeProvider = p.activeProvider;
     if (p.modelsByProvider && typeof p.modelsByProvider === 'object') modelsByProvider = p.modelsByProvider;
@@ -1097,11 +1088,13 @@ async function loadPrefs() {
     if (p.themeMode && ['auto', 'dark', 'light'].includes(p.themeMode)) themeMode = p.themeMode;
     if (typeof p.autoSend === 'boolean') autoSend = p.autoSend;
     if (typeof p.attachByDefault === 'boolean') attachByDefault = p.attachByDefault;
+    if (['auto', 'openai', 'gemini', 'browser'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
   } catch {}
   attached = attachByDefault;
   $('#pref-autosend').checked = autoSend;
   $('#pref-context').checked = attachByDefault;
+  voicePrefEl.value = voiceProvider;
   applyTheme();
   applyWidthMenu();
 }
@@ -1116,12 +1109,8 @@ async function init(msg) {
   isWide = !!msg.wide;
   pageResults = Array.isArray(msg.results) ? msg.results : [];
   pageContext = msg.pageContext || null;
-
   await loadPrefs();
-  if (panelMode === 'search' && searchTerm) {
-    pending = searchTerm;
-    addUserBubble(searchTerm, 0);
-  }
+  if (panelMode === 'search' && searchTerm) { pending = searchTerm; addUserBubble(searchTerm, 0); }
   updateAttachUi();
   renderGreetingAndSuggestions();
   updateModelPill();
@@ -1140,38 +1129,23 @@ async function connectToHost() {
       systemDark = !!msg.dark;
       if (Array.isArray(msg.results)) pageResults = msg.results;
       if (msg.pageContext) pageContext = msg.pageContext;
-      applyTheme();
-      updateAttachUi();
-      renderGreetingAndSuggestions();
+      applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
       try { source?.postMessage({ type: 'getContext' }); } catch {}
     } else if (msg.type === 'context') {
       if (Array.isArray(msg.results)) pageResults = msg.results;
       if (msg.pageContext) pageContext = msg.pageContext;
-      updateAttachUi();
-      renderGreetingAndSuggestions();
-    } else if (msg.type === 'widthChanged') {
-      isWide = !!msg.wide;
-      applyWidthMenu();
-    }
+      updateAttachUi(); renderGreetingAndSuggestions();
+    } else if (msg.type === 'widthChanged') { isWide = !!msg.wide; applyWidthMenu(); }
   });
-  source.onDisconnect.addListener(() => {
-    void chrome.runtime.lastError;
-    disconnect();
-    initialized = false;
-    document.body.replaceChildren();
-  });
+  source.onDisconnect.addListener(() => { void chrome.runtime.lastError; disconnect(); initialized = false; document.body.replaceChildren(); });
 }
 
 // Event wiring
 backBtn.addEventListener('click', () => setView('chat'));
 $('#closeBtn').addEventListener('click', hidePanel);
-
 menuBtn.addEventListener('click', e => {
   e.stopPropagation();
-  const open = topMenu.hidden;
-  closePopovers();
-  topMenu.hidden = !open;
-  menuBtn.setAttribute('aria-expanded', String(open));
+  const open = topMenu.hidden; closePopovers(); topMenu.hidden = !open; menuBtn.setAttribute('aria-expanded', String(open));
 });
 $('#menuNewChat').addEventListener('click', newChat);
 $('#menuHistory').addEventListener('click', () => setView('history'));
@@ -1182,34 +1156,15 @@ $('#menuTheme').addEventListener('click', () => {
   chrome.storage.local.set({ themeMode }).catch(() => {});
   applyTheme();
 });
-$('#menuWidth').addEventListener('click', () => {
-  closePopovers();
-  try { source?.postMessage({ type: 'toggleWidth' }); } catch {}
-});
-$('#clearHistoryBtn').addEventListener('click', () => {
-  recentChats = [];
-  chrome.storage.local.set({ recentChats: [] }).catch(() => {});
-  renderHistoryList();
-});
-
-connectHintBtn.addEventListener('click', e => {
-  e.stopPropagation();
-  openModelPopover('providers');
-});
+$('#menuWidth').addEventListener('click', () => { closePopovers(); try { source?.postMessage({ type: 'toggleWidth' }); } catch {} });
+$('#clearHistoryBtn').addEventListener('click', () => { recentChats = []; chrome.storage.local.set({ recentChats: [] }).catch(() => {}); renderHistoryList(); });
+connectHintBtn.addEventListener('click', e => { e.stopPropagation(); openModelPopover('providers'); });
 
 plusBtn.addEventListener('click', e => {
   e.stopPropagation();
-  const open = plusMenu.hidden;
-  closePopovers();
-  plusMenu.hidden = !open;
-  plusBtn.setAttribute('aria-expanded', String(open));
+  const open = plusMenu.hidden; closePopovers(); plusMenu.hidden = !open; plusBtn.setAttribute('aria-expanded', String(open));
 });
-$('#plusAttach').addEventListener('click', () => {
-  closePopovers();
-  attached = true;
-  try { source?.postMessage({ type: 'getContext' }); } catch {}
-  updateAttachUi();
-});
+$('#plusAttach').addEventListener('click', () => { closePopovers(); attached = true; try { source?.postMessage({ type: 'getContext' }); } catch {} updateAttachUi(); });
 $('#plusNewChat').addEventListener('click', newChat);
 $('#plusSettings').addEventListener('click', () => setView('settings'));
 $('#detachBtn').addEventListener('click', () => { attached = false; updateAttachUi(); });
@@ -1217,76 +1172,40 @@ $('#detachBtn').addEventListener('click', () => { attached = false; updateAttach
 modelPill.addEventListener('click', e => {
   e.stopPropagation();
   if (!modelPopover.hidden) return closePopovers();
-  openModelPopover('providers');
+  openModelPopover();
 });
+$('#mpEffortBack').addEventListener('click', () => setPopoverPage('models'));
+$('#mpConnectBack').addEventListener('click', () => setPopoverPage(anyConnected() ? 'models' : 'providers'));
 $('#mpOpenSettings').addEventListener('click', () => setView('settings'));
-$('#mpConfigBack').addEventListener('click', () => setPopoverPage('providers'));
-$('#mpConnectBack').addEventListener('click', () => setPopoverPage('providers'));
-
-modelEl.addEventListener('change', () => {
-  modelsByProvider[configProvider] = modelEl.value;
-  chrome.storage.local.set({ modelsByProvider }).catch(() => {});
-  renderEffortPillsFor(configProvider);
-  updateModelPill();
-  renderProviderPopoverList();
-});
-$('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: configProvider }));
-$('#mpLogoutBtn').addEventListener('click', () => {
-  run('logout', { provider: configProvider, connection: providersState[configProvider]?.connection });
-});
+$('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: activeProvider }));
 $('#mpOpenaiOauthBtn').addEventListener('click', () => run('login', { provider: 'openai' }));
 $('#mpConnectSubmit').addEventListener('click', () => {
   const key = $('#mpKeyInput').value.trim();
   if (!key) return fail('auth_key');
   if (connectTargetProvider === 'gigachat') {
-    run('connect', {
-      provider: 'gigachat',
-      auth_key: key,
-      scope: $('#mpGigaScope').value,
-      insecure_tls: $('#mpGigaInsecure').checked,
-    });
+    run('connect', { provider: 'gigachat', auth_key: key, scope: $('#mpGigaScope').value, insecure_tls: $('#mpGigaInsecure').checked });
   } else {
     run('connect', { provider: connectTargetProvider, api_key: key });
   }
 });
 
-// Settings view forms
+// Settings forms
 $('#btn-openai-login').addEventListener('click', () => run('login', { provider: 'openai' }));
 $('#btn-openai-logout').addEventListener('click', () => run('logout', { provider: 'openai', connection: providersState.openai?.connection }));
-$('#btn-anthropic-connect').addEventListener('click', () => {
-  const key = $('#input-anthropic-key').value.trim();
-  if (!key) return fail('auth_key');
-  run('connect', { provider: 'anthropic', api_key: key });
-});
+$('#btn-anthropic-connect').addEventListener('click', () => { const k = $('#input-anthropic-key').value.trim(); if (!k) return fail('auth_key'); run('connect', { provider: 'anthropic', api_key: k }); });
 $('#btn-anthropic-logout').addEventListener('click', () => run('logout', { provider: 'anthropic', connection: providersState.anthropic?.connection }));
-$('#btn-gemini-connect').addEventListener('click', () => {
-  const key = $('#input-gemini-key').value.trim();
-  if (!key) return fail('auth_key');
-  run('connect', { provider: 'gemini', api_key: key });
-});
+$('#btn-gemini-connect').addEventListener('click', () => { const k = $('#input-gemini-key').value.trim(); if (!k) return fail('auth_key'); run('connect', { provider: 'gemini', api_key: k }); });
 $('#btn-gemini-logout').addEventListener('click', () => run('logout', { provider: 'gemini', connection: providersState.gemini?.connection }));
 $('#btn-gigachat-connect').addEventListener('click', () => {
-  const key = $('#input-gigachat-key').value.trim();
-  if (!key) return fail('auth_key');
-  run('connect', {
-    provider: 'gigachat',
-    auth_key: key,
-    scope: $('#input-gigachat-scope').value,
-    insecure_tls: $('#input-gigachat-insecure').checked,
-  });
+  const k = $('#input-gigachat-key').value.trim();
+  if (!k) return fail('auth_key');
+  run('connect', { provider: 'gigachat', auth_key: k, scope: $('#input-gigachat-scope').value, insecure_tls: $('#input-gigachat-insecure').checked });
 });
 $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provider: 'gigachat', connection: providersState.gigachat?.connection }));
 
-$('#pref-autosend').addEventListener('change', e => {
-  autoSend = !!e.target.checked;
-  chrome.storage.local.set({ autoSend }).catch(() => {});
-});
-$('#pref-context').addEventListener('change', e => {
-  attachByDefault = !!e.target.checked;
-  attached = attachByDefault;
-  chrome.storage.local.set({ attachByDefault }).catch(() => {});
-  updateAttachUi();
-});
+voicePrefEl.addEventListener('change', e => { voiceProvider = e.target.value; chrome.storage.local.set({ voiceProvider }).catch(() => {}); });
+$('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
+$('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 
 voiceBtn.addEventListener('click', toggleVoice);
 sendBtn.addEventListener('click', submit);
@@ -1297,26 +1216,20 @@ scrollDownBtn.addEventListener('click', scrollBottom);
 document.addEventListener('click', e => {
   if (!e.target.closest('.popover, #menuBtn, #plusBtn, #modelPill, #connectHintBtn')) closePopovers();
 });
-
 document.addEventListener('keydown', e => {
   if (e.isComposing) return;
   if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') { e.preventDefault(); hidePanel(); return; }
   if (e.key === 'Escape') {
     if (!modelPopover.hidden) {
-      if (!mpProvidersPage.hidden) closePopovers();
-      else setPopoverPage('providers');
+      if (!mpEffortPage.hidden) setPopoverPage('models');
+      else if (!mpConnectPage.hidden) setPopoverPage(anyConnected() ? 'models' : 'providers');
+      else closePopovers();
     } else if (!topMenu.hidden || !plusMenu.hidden) closePopovers();
     else if (currentView !== 'chat') setView('chat');
     else if (busy === 'ask') stop();
     else hidePanel();
-  } else if (e.key === 'Enter' && !e.shiftKey && e.target === inputEl) {
-    e.preventDefault();
-    submit();
-  } else if (e.key === 'ArrowUp' && e.target === inputEl && !inputEl.value && lastUserPrompt) {
-    inputEl.value = lastUserPrompt;
-    resizeInput();
-    syncControls();
-  }
+  } else if (e.key === 'Enter' && !e.shiftKey && e.target === inputEl) { e.preventDefault(); submit(); }
+  else if (e.key === 'ArrowUp' && e.target === inputEl && !inputEl.value && lastUserPrompt) { inputEl.value = lastUserPrompt; resizeInput(); syncControls(); }
 });
 
 window.addEventListener('pagehide', () => { stopVoice(); disconnect(); });

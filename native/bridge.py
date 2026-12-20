@@ -67,7 +67,7 @@ DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTP
 ACCOUNT = DIRECTORY / 'account.bin'
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
-NET.headers['User-Agent'] = 'KitePanel/1.0'
+NET.headers['User-Agent'] = 'WeavePanel/1.0'
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_PAYLOAD = 2_000_000
 MAX_SYSTEM_CHARS = 12_000
@@ -359,47 +359,38 @@ def authorize_openai(vault):
                 return self.send_error(400)
             self.server.result = result
             ok = isinstance(result, tuple)
-            title = 'Вход в ChatGPT выполнен' if ok else 'Вход не завершён'
+            title = 'Вход выполнен' if ok else 'Вход не завершён'
             subtitle = (
-                'Можно закрыть эту вкладку и вернуться в боковую панель Kite.'
+                'Закрой эту вкладку и вернись в боковую панель Weave.'
                 if ok
-                else 'Попробуй ещё раз из боковой панели Kite.'
+                else 'Попробуй ещё раз из боковой панели Weave.'
             )
-            icon_bg = 'rgba(79,124,255,.18)' if ok else 'rgba(251,113,133,.16)'
-            icon_color = '#7aa2ff' if ok else '#fb7185'
+            icon_bg = '#4F378B' if ok else 'rgba(242,184,181,.16)'
+            icon_color = '#EADDFF' if ok else '#F2B8B5'
             icon_svg = (
-                '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>'
+                '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>'
                 if ok
-                else '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+                else '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>'
             )
             body = (
                 '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                '<title>Kite — авторизация</title>'
+                '<title>Weave</title>'
                 '<style>'
                 '*{box-sizing:border-box}'
                 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;'
-                'color:#f1f4ff;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;'
-                'background-color:#0f1117;'
-                'background-image:radial-gradient(ellipse 65% 50% at 50% 95%,rgba(59,108,255,.26),rgba(99,102,241,.10) 45%,transparent 72%),'
-                'radial-gradient(rgba(148,175,255,.12) 1px,transparent 1px);'
-                'background-size:100% 100%,22px 22px}'
-                '.card{position:relative;width:100%;max-width:420px;padding:34px 32px;text-align:center;border-radius:26px;'
-                'background:linear-gradient(180deg,rgba(22,26,39,.94),rgba(15,18,28,.98));'
-                'border:1px solid rgba(130,170,255,.24);'
-                'box-shadow:inset 0 1px 0 rgba(190,215,255,.14),0 24px 64px rgba(0,0,0,.52)}'
-                '.brand{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:#93b4ff;margin-bottom:22px;letter-spacing:.02em}'
-                '.badge{display:grid;place-items:center;width:58px;height:58px;margin:0 auto 18px;border-radius:18px;'
-                'background:' + icon_bg + ';color:' + icon_color + ';border:1px solid rgba(130,170,255,.25)}'
-                'h1{margin:0 0 10px;font-size:21px;font-weight:650;letter-spacing:-.02em}'
-                'p{margin:0;color:#a8b2cc;font-size:14px;line-height:1.55}'
+                'color:#E6E0E9;background:#141218;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}'
+                '.card{width:100%;max-width:410px;padding:36px 30px;text-align:center;border-radius:32px;background:#211F26}'
+                '.badge{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 20px;border-radius:22px;'
+                'background:' + icon_bg + ';color:' + icon_color + '}'
+                'h1{margin:0 0 8px;font-size:24px;font-weight:700;letter-spacing:-.02em;color:#F2B8E8}'
+                'p{margin:0;color:#CAC4D0;font-size:14.5px;line-height:1.5}'
+                '.brand{margin-top:24px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#938F99;font-weight:600}'
                 '</style>'
                 '<div class="card">'
-                '<div class="brand">'
-                '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21.5 3.2 2.8 10.6c-.9.35-.85 1.65.08 1.92l7.15 2.08 2.08 7.15c.27.93 1.57.98 1.92.08L21.5 3.2Z"/></svg>'
-                '<span>Kite</span></div>'
                 '<div class="badge">' + icon_svg + '</div>'
                 '<h1>' + title + '</h1>'
                 '<p>' + subtitle + '</p>'
+                '<div class="brand">Weave</div>'
                 '</div></html>'
             ).encode('utf-8')
             self.send_response(200)
@@ -428,7 +419,7 @@ def authorize_openai(vault):
             scope='openid profile email offline_access resource.invoke ' + SCOPE,
         )
         if not client:
-            args['agent_name_hint'] = 'Kite'
+            args['agent_name_hint'] = 'Weave'
         os.startfile(AUTH + '/api/accounts/authorize?' + urlencode(args))
         deadline = time.monotonic() + 300
         while not server.result and time.monotonic() < deadline:
@@ -1205,6 +1196,83 @@ def handle_ask(msg):
             raise Problem('tls') from None
 
 
+def handle_transcribe(msg):
+    """Transcribe recorded audio via the selected provider (OpenAI or Gemini)."""
+    provider = normalize_provider(msg.get('provider'))
+    if provider not in ('openai', 'gemini'):
+        raise Problem('voice_unavailable')
+    audio_b64 = msg.get('audio_b64')
+    mime = str(msg.get('mime') or 'audio/webm').split(';')[0].strip()
+    if not isinstance(audio_b64, str) or not audio_b64:
+        raise Problem('request')
+    try:
+        raw = base64.b64decode(audio_b64, validate=True)
+    except Exception:
+        raise Problem('request') from None
+    if not raw or len(raw) > 1_200_000:
+        raise Problem('size')
+
+    with locked():
+        vault = load_vault()
+        entry = vault['providers'][provider]
+        if not is_connected(vault, provider):
+            raise Problem('voice_unavailable')
+        if provider == 'openai':
+            entry = ensure_openai_token(vault)
+        creds = dict(entry)
+
+    if provider == 'openai':
+        headers = access(creds)
+        ext = 'ogg' if 'ogg' in mime else ('mp4' if 'mp4' in mime else 'webm')
+        for model_name in ('gpt-4o-mini-transcribe', 'whisper-1'):
+            with NET.post(
+                API + '/audio/transcriptions',
+                headers=headers,
+                files={'file': (f'voice.{ext}', raw, mime)},
+                data={'model': model_name, 'language': 'ru'},
+                allow_redirects=False,
+                timeout=(12, 60),
+            ) as r:
+                if r.status_code == 200:
+                    text = str(r.json().get('text') or '').strip()
+                    return emit('transcript', text=text, provider='openai')
+                if r.status_code in (401, 403):
+                    raise Problem('voice_unavailable')
+                if r.status_code in (400, 404) and model_name == 'gpt-4o-mini-transcribe':
+                    continue
+                check(r)
+        raise Problem('voice_unavailable')
+
+    # Gemini inlineData audio transcription
+    url = f'{GEMINI_API}/models/gemini-2.5-flash:generateContent'
+    body = {
+        'contents': [{
+            'role': 'user',
+            'parts': [
+                {'inlineData': {'mimeType': mime, 'data': audio_b64}},
+                {'text': 'Транскрибируй это аудио максимально точно на языке оригинала. Верни только текст без кавычек и пояснений.'},
+            ],
+        }]
+    }
+    with NET.post(
+        url,
+        json=body,
+        headers={'x-goog-api-key': creds['api_key'], 'Content-Type': 'application/json'},
+        allow_redirects=False,
+        timeout=(12, 60),
+    ) as r:
+        if r.status_code in (401, 403):
+            raise Problem('voice_unavailable')
+        check(r)
+        data = r.json()
+    text_parts = []
+    for cand in data.get('candidates') or []:
+        for part in (cand.get('content') or {}).get('parts') or []:
+            if part.get('text'):
+                text_parts.append(part['text'])
+    return emit('transcript', text=' '.join(text_parts).strip(), provider='gemini')
+
+
 def handle(msg):
     op = msg.get('op')
     if op == 'status':
@@ -1219,6 +1287,8 @@ def handle(msg):
         return handle_logout(msg)
     if op == 'ask':
         return handle_ask(msg)
+    if op == 'transcribe':
+        return handle_transcribe(msg)
     raise Problem('request')
 
 

@@ -210,6 +210,60 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(out[3][0], 'done')
         self.assertEqual(out[3][1]['usage'], {'input_tokens': 20, 'output_tokens': 15})
 
+    def test_transcribe_openai_and_fallback_error(self):
+        fake_vault = {
+            'version': 2,
+            'providers': {
+                'openai': {'access_token': 'tok', 'connection': 'c1', 'expires': 9999999999},
+                'anthropic': {},
+                'gemini': {'api_key': 'AIza-test', 'connection': 'g1'},
+                'gigachat': {},
+            },
+        }
+        fake_ctx = mock.MagicMock()
+        fake_ctx.__enter__.return_value = None
+        fake_ok = mock.MagicMock(status_code=200)
+        fake_ok.json.return_value = {'text': 'Привет мир'}
+        fake_ok.__enter__.return_value = fake_ok
+        emitted = []
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge.NET, 'post', return_value=fake_ok), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_transcribe({'provider': 'openai', 'audio_b64': base64.b64encode(b'audio').decode(), 'mime': 'audio/webm'})
+        self.assertEqual(emitted, [('transcript', {'text': 'Привет мир', 'provider': 'openai'})])
+
+        fake_403 = mock.MagicMock(status_code=403)
+        fake_403.__enter__.return_value = fake_403
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge.NET, 'post', return_value=fake_403):
+            with self.assertRaises(bridge.Problem) as ctx:
+                bridge.handle_transcribe({'provider': 'openai', 'audio_b64': base64.b64encode(b'audio').decode()})
+        self.assertEqual(str(ctx.exception), 'voice_unavailable')
+
+    def test_transcribe_gemini(self):
+        fake_vault = {
+            'version': 2,
+            'providers': {
+                'openai': {}, 'anthropic': {},
+                'gemini': {'api_key': 'AIza-test', 'connection': 'g1'},
+                'gigachat': {},
+            },
+        }
+        fake_ctx = mock.MagicMock()
+        fake_ctx.__enter__.return_value = None
+        fake_ok = mock.MagicMock(status_code=200)
+        fake_ok.json.return_value = {'candidates': [{'content': {'parts': [{'text': 'Текст из Gemini'}]}}]}
+        fake_ok.__enter__.return_value = fake_ok
+        emitted = []
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge.NET, 'post', return_value=fake_ok), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_transcribe({'provider': 'gemini', 'audio_b64': base64.b64encode(b'audio').decode(), 'mime': 'audio/webm'})
+        self.assertEqual(emitted, [('transcript', {'text': 'Текст из Gemini', 'provider': 'gemini'})])
+
 
 if __name__ == '__main__':
     unittest.main()

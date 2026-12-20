@@ -12,18 +12,41 @@ function makeSvg(size, viewBox = '0 0 24 24') {
 }
 
 function searchIcon(name, size = 18) {
-  // Sculpted Paper-Dart / Send-Arrow mark matching the transparent Kite icon
-  if (name === 'kiteMark' || name === 'sendDart' || name === 'velaMark' || name === 'pixelSpark') {
+  // Playful organic M3 Expressive 4-lobe clover mark matching icon128.png
+  if (name === 'weaveMark' || name === 'kiteMark' || name === 'velaMark' || name === 'pixelSpark') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
-    const dart = document.createElementNS(ns, 'path');
-    dart.setAttribute('d', 'M21.5 3.1 2.7 10.6c-.85.34-.8 1.56.08 1.82l7.12 2.08 2.08 7.12c.26.88 1.48.93 1.82.08L21.5 3.1Z');
-    dart.setAttribute('fill', 'currentColor');
-    const fold = document.createElementNS(ns, 'path');
-    fold.setAttribute('d', 'M10.1 14.3 21.1 3.5');
-    fold.setAttribute('stroke', 'rgba(15,17,23,0.32)');
-    fold.setAttribute('stroke-width', '1.35');
-    fold.setAttribute('stroke-linecap', 'round');
-    svg.append(dart, fold);
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('fill-rule', 'evenodd');
+    path.setAttribute('fill', 'currentColor');
+    path.setAttribute('d', 'M12 1.8c2.6 0 4.2 1.6 5.9 2.3 1.7.7 3.9 1.6 4.3 4.2.3 1.9-.6 3.7 0 5.7.6 2-.3 3.9-2.2 5.4-1.9 1.4-4 1.2-6 2.1-1.9.9-4.1.9-6 0-2-.9-4.1-.7-6-2.1-1.9-1.5-2.8-3.4-2.2-5.4.6-2-.3-3.8 0-5.7.4-2.6 2.6-3.5 4.3-4.2C7.8 3.4 9.4 1.8 12 1.8Zm0 5.1c-1 0-1.6.9-1.6 2.4v1.1H9.3c-1.5 0-2.4.6-2.4 1.6s.9 1.6 2.4 1.6h1.1v1.1c0 1.5.6 2.4 1.6 2.4s1.6-.9 1.6-2.4v-1.1h1.1c1.5 0 2.4-.6 2.4-1.6s-.9-1.6-2.4-1.6h-1.1V9.3c0-1.5-.6-2.4-1.6-2.4Z');
+    svg.append(path);
+    return svg;
+  }
+
+  // Playful curved M3 send arrow
+  if (name === 'curvedSend') {
+    const { ns, svg } = makeSvg(size, '0 0 24 24');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M4.5 19.2c-.8.4-1.5-.4-1.1-1.2l2.7-5.3c.2-.4.2-.9 0-1.3L3.4 6c-.4-.8.3-1.6 1.1-1.2l15.6 6.4c.8.3.8 1.4 0 1.8L4.5 19.2Z');
+    p.setAttribute('fill', 'currentColor');
+    svg.append(p);
+    return svg;
+  }
+
+  // Audio waveform bars (Screenshot 5 active voice button)
+  if (name === 'waveform') {
+    const { ns, svg } = makeSvg(size, '0 0 24 24');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2.1');
+    svg.setAttribute('stroke-linecap', 'round');
+    for (const [x, y1, y2] of [[6, 9, 15], [10, 5, 19], [14, 8, 16], [18, 10, 14]]) {
+      const l = document.createElementNS(ns, 'line');
+      l.setAttribute('x1', String(x));
+      l.setAttribute('y1', String(y1));
+      l.setAttribute('x2', String(x));
+      l.setAttribute('y2', String(y2));
+      svg.append(l);
+    }
     return svg;
   }
 

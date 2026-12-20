@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Kite</title>
+  <title>Weave</title>
   <link rel="stylesheet" href="panel.css">
   <script defer src="ui.js"></script>
   <script defer src="markdown.js"></script>
@@ -33,7 +33,7 @@
   <!-- Main Chat View -->
   <main id="chatView">
     <section id="homeHero">
-      <h1 id="greeting">Привет!<br>Чем помочь сегодня?</h1>
+      <h1 id="greeting" class="expressiveGreeting"></h1>
       <div id="suggestions" class="suggestions"></div>
       <button id="connectHintBtn" class="connectHint m3-layer" type="button" hidden>
         Подключить модель
@@ -42,8 +42,17 @@
 
     <section id="thread" aria-label="Сообщения"></section>
 
+    <!-- M3 Expressive Wavy Linear Progress Indicator (Screenshot 6) -->
     <div id="status" role="status" hidden>
-      <span id="statusText" class="shimmerText">Думаю…</span>
+      <div class="m3-wavy" aria-hidden="true">
+        <div class="m3-wave-clip">
+          <svg class="m3-wave-svg" viewBox="0 0 200 12" preserveAspectRatio="none">
+            <path d="M0 6 Q10 1 20 6 T40 6 T60 6 T80 6 T100 6 T120 6 T140 6 T160 6 T180 6 T200 6" />
+          </svg>
+        </div>
+        <div class="m3-wave-track"><i></i></div>
+      </div>
+      <span id="statusText" class="wavyLabel">Думаю…</span>
     </div>
 
     <section id="problem" hidden>
@@ -100,7 +109,7 @@
           <div class="cardTitle"><span class="cardIcon"></span><strong>Gemini</strong></div>
           <span class="statePill" id="state-gemini">Не подключён</span>
         </div>
-        <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking и живой стрим.</p>
+        <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking, живой стрим и голос.</p>
         <div class="fieldStack" id="form-gemini">
           <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini">
           <div class="cardActions">
@@ -147,6 +156,15 @@
     </div>
 
     <div class="prefsBox">
+      <div class="prefField">
+        <label class="mpLabel" for="pref-voice">Голосовой ввод</label>
+        <select id="pref-voice" aria-label="Провайдер голосового ввода">
+          <option value="auto">Авто (из подписки)</option>
+          <option value="openai">ChatGPT (Whisper / Transcribe)</option>
+          <option value="gemini">Gemini (2.5 Flash Audio)</option>
+          <option value="browser">Браузер (Web Speech)</option>
+        </select>
+      </div>
       <label class="switchRow">
         <span>Сразу отправлять поисковый запрос</span>
         <span class="m3-switch">
@@ -166,51 +184,53 @@
 
   <button id="scrollDownBtn" class="m3-layer" type="button" title="Вниз" aria-label="Прокрутить вниз" hidden></button>
 
-  <!-- Unified Smart Composer Card -->
+  <!-- Screenshot-5 Inspired M3 Expressive Pill Composer -->
   <footer id="composerFooter">
     <div id="plusMenu" class="popover plusPopover" role="menu" hidden>
       <button type="button" role="menuitem" id="plusAttach" class="menuItem m3-layer"><span class="miIcon" data-icon="page"></span><span id="plusAttachLabel">Прикрепить страницу</span></button>
       <button type="button" role="menuitem" id="plusNewChat" class="menuItem m3-layer"><span class="miIcon" data-icon="plus"></span><span>Новый чат</span></button>
-      <button type="button" role="menuitem" id="plusSettings" class="menuItem m3-layer"><span class="miIcon" data-icon="sliders"></span><span>Подключения</span></button>
+      <button type="button" role="menuitem" id="plusSettings" class="menuItem m3-layer"><span class="miIcon" data-icon="sliders"></span><span>Провайдеры и настройки</span></button>
     </div>
 
-    <!-- Upward 3-level Model / Effort / Browser-Connect Popover -->
+    <!-- Upward Popover: Direct Models + Effort (when connected) OR First-time Provider Connect -->
     <div id="modelPopover" class="popover modelPopover" hidden>
-      <!-- Level 1: Providers list -->
-      <div id="mpProvidersPage" class="mpPage">
+      <!-- Page 1: Direct Models list (shown when >= 1 provider connected) -->
+      <div id="mpModelsPage" class="mpPage" hidden>
         <div class="mpHeader">
-          <span class="mpHeaderTitle">Модели</span>
-          <button id="mpOpenSettings" type="button" class="iconBtn smallIconBtn m3-layer" title="Все настройки" aria-label="Все настройки"></button>
-        </div>
-        <div id="mpProviderList" class="mpProviderList"></div>
-      </div>
-
-      <!-- Level 2: Model & Effort submenu -->
-      <div id="mpConfigPage" class="mpPage" hidden>
-        <div class="mpHeader">
-          <button id="mpConfigBack" type="button" class="mpBackBtn m3-layer" aria-label="Назад к списку"></button>
-          <span id="mpConfigLogo" class="mpMiniLogo"></span>
-          <span id="mpConfigTitle" class="mpHeaderTitle"></span>
+          <span class="mpHeaderTitle">Модель</span>
           <button id="refreshModelsBtn" type="button" class="iconBtn smallIconBtn m3-layer" title="Обновить модели" aria-label="Обновить модели"></button>
         </div>
-        <div class="mpRow">
-          <label class="mpLabel">Модель</label>
-          <select id="model" aria-label="Модель"></select>
-        </div>
-        <div class="mpRow">
-          <label class="mpLabel">Рассуждение</label>
-          <div id="effortPills" class="effortPills"></div>
-        </div>
+        <div id="mpModelList" class="mpList"></div>
         <div class="mpFoot">
-          <button id="mpLogoutBtn" type="button" class="textBtn danger m3-layer">Отключить</button>
-          <a id="mpUsageLink" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Лимиты ↗</a>
+          <button id="mpOpenSettings" type="button" class="textBtn m3-layer">Провайдеры и настройки</button>
         </div>
       </div>
 
-      <!-- Level 3: Browser-assisted Connect sheet -->
+      <!-- Page 2: Effort submenu for selected model -->
+      <div id="mpEffortPage" class="mpPage" hidden>
+        <div class="mpHeader">
+          <button id="mpEffortBack" type="button" class="mpBackBtn m3-layer" aria-label="Назад к моделям"></button>
+          <span id="mpEffortLogo" class="mpMiniLogo"></span>
+          <span id="mpEffortTitle" class="mpHeaderTitle"></span>
+        </div>
+        <div class="mpRow">
+          <span class="mpLabel">Уровень рассуждения (effort)</span>
+          <div id="effortPills" class="effortPills"></div>
+        </div>
+      </div>
+
+      <!-- Page 3: Initial Provider Picker (shown ONLY when 0 providers connected) -->
+      <div id="mpProvidersPage" class="mpPage" hidden>
+        <div class="mpHeader">
+          <span class="mpHeaderTitle">Подключить провайдера</span>
+        </div>
+        <div id="mpProviderList" class="mpList"></div>
+      </div>
+
+      <!-- Page 4: Browser-assisted Connect Sheet -->
       <div id="mpConnectPage" class="mpPage" hidden>
         <div class="mpHeader">
-          <button id="mpConnectBack" type="button" class="mpBackBtn m3-layer" aria-label="Назад к списку"></button>
+          <button id="mpConnectBack" type="button" class="mpBackBtn m3-layer" aria-label="Назад"></button>
           <span id="mpConnectLogo" class="mpMiniLogo"></span>
           <span id="mpConnectTitle" class="mpHeaderTitle"></span>
         </div>
@@ -252,8 +272,8 @@
             <span id="modelPillLogo" class="mpPillLogo" hidden></span>
             <span id="modelPillLabel">Модели</span>
           </button>
-          <button id="voiceBtn" class="circleBtn tonalBtn m3-layer" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"></button>
-          <button id="send" class="sendFab m3-layer" type="button" title="Отправить" aria-label="Отправить"></button>
+          <button id="voiceBtn" class="circleBtn m3-layer" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"></button>
+          <button id="send" class="sendBlob m3-layer" type="button" title="Отправить" aria-label="Отправить"></button>
         </div>
       </div>
     </div>

@@ -118,42 +118,25 @@
       cursor: pointer;
       font: 550 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
       letter-spacing: -0.01em;
-      color: #162140;
-      background: rgba(79, 124, 255, 0.12);
-      border: 1px solid rgba(79, 124, 255, 0.30);
+      color: #21005d;
+      background: #eaddff;
+      border: 1px solid rgba(103, 80, 164, 0.25);
       border-radius: 999px;
-      transition:
-        background-color 0.16s ease,
-        border-color 0.16s ease,
-        color 0.16s ease;
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
     }
-    button:hover {
-      background: rgba(79, 124, 255, 0.20);
-      border-color: rgba(79, 124, 255, 0.52);
-    }
-    button:active { opacity: 0.85; }
-    button[aria-expanded="true"] {
-      color: #fff;
-      background: linear-gradient(135deg, #4f7cff 0%, #7c6bff 100%);
-      border-color: transparent;
-    }
+    button:hover { background: #d0bcff; }
+    button:active { opacity: 0.88; }
+    button[aria-expanded="true"] { color: #21005d; background: #d0bcff; border-color: transparent; }
     :host([dark]) button {
-      color: #e8efff;
-      background: rgba(20, 25, 40, 0.88);
-      border-color: rgba(130, 170, 255, 0.32);
+      color: #eaddff;
+      background: #2b2930;
+      border-color: rgba(208, 188, 255, 0.24);
     }
-    :host([dark]) button:hover {
-      background: rgba(34, 42, 68, 0.94);
-      border-color: rgba(130, 170, 255, 0.58);
-    }
-    :host([dark]) button[aria-expanded="true"] {
-      color: #fff;
-      background: linear-gradient(135deg, #4f7cff 0%, #7c6bff 100%);
-      border-color: transparent;
-    }
-    svg { color: #7aa2ff; flex: none; }
-    button[aria-expanded="true"] svg { color: #fff; }
-    button:focus-visible { outline: 2px solid #7aa2ff; outline-offset: 2px; }
+    :host([dark]) button:hover { background: #36343b; border-color: rgba(208, 188, 255, 0.44); }
+    :host([dark]) button[aria-expanded="true"] { color: #381e72; background: #d0bcff; border-color: transparent; }
+    svg { color: #d0bcff; flex: none; }
+    button[aria-expanded="true"] svg { color: #381e72; }
+    button:focus-visible { outline: 2px solid #d0bcff; outline-offset: 2px; }
     .dot {
       width: 5px;
       height: 5px;
@@ -165,11 +148,11 @@
   `;
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = 'Открыть / свернуть Kite (Alt+G)';
+  button.title = 'Открыть / свернуть Weave (Alt+G)';
   button.setAttribute('aria-expanded', 'false');
   const chatDot = document.createElement('span');
   chatDot.className = 'dot';
-  button.append(searchIcon('kiteMark', 15), document.createTextNode('Kite'), chatDot);
+  button.append(searchIcon('weaveMark', 16), document.createTextNode('Weave'), chatDot);
   shadow.append(css, button);
 
   let current = null;
@@ -307,7 +290,7 @@
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
-    frame.title = 'Kite — AI-панель';
+    frame.title = 'Weave — AI-панель';
     frame.allow = 'clipboard-write; microphone';
     frame.referrerPolicy = 'no-referrer';
 
@@ -326,8 +309,8 @@
         z-index: 2147483646 !important;
         inset: 0 0 0 auto !important;
         width: min(100vw, var(--panel-w)) !important;
-        background: ${isDark() ? '#0f1117' : '#fbfbfe'} !important;
-        box-shadow: -6px 0 28px rgba(0, 0, 0, 0.36) !important;
+        background: ${isDark() ? '#141218' : '#fef7ff'} !important;
+        box-shadow: -4px 0 24px rgba(0, 0, 0, 0.28) !important;
         transform: translateX(100%) !important;
         will-change: transform !important;
         transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1) !important;
@@ -358,7 +341,7 @@
       }
       .resize-handle:hover::after,
       :host(.resizing) .resize-handle::after {
-        background: rgba(96, 165, 250, 0.65);
+        background: rgba(208, 188, 255, 0.55);
       }
       @media (max-width: 700px) {
         :host { width: 100vw !important; }
