@@ -4,6 +4,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 
 const HOST = 'local.search_gpt.panel';
 const PROVIDERS = ['openai', 'anthropic', 'gemini', 'gigachat'];
+const DISABLED_PROVIDERS = new Set(['anthropic', 'gemini']);
 const PROVIDER_META = {
   openai: { label: 'ChatGPT', usageUrl: 'https://chatgpt.com/settings/usage', usageLabel: 'Лимиты ↗', connectHint: 'Вход через браузер (Sign in with ChatGPT OAuth). API-ключ не нужен.' },
   anthropic: { label: 'Claude', keyUrl: 'https://console.anthropic.com/settings/keys', usageUrl: 'https://console.anthropic.com/settings/billing', usageLabel: 'Биллинг ↗', placeholder: 'sk-ant-api03-...', connectHint: 'Открой Anthropic Console в браузере, создай ключ и вставь ниже.' },
@@ -90,6 +91,7 @@ let voiceProvider = 'auto'; // 'auto' | 'groq' | 'gemini' | 'windows'
 let nextAskShopping = false;
 let agentMode = false;
 let agentHighlight = true;
+let agentFast = true;
 let agentAborted = false;
 let lastAskedUrl = '';
 let systemDark = true;
@@ -666,9 +668,9 @@ function renderVoiceOptions() {
   const wrap = $('#voiceOptions');
   wrap.replaceChildren();
   const defs = [
-    ['auto', 'Авто', 'Groq (RU/EN автоязык) → Gemini → Диктовка Windows', true, 'Авто'],
+    ['auto', 'Авто', 'Groq (RU/EN автоязык) → Диктовка Windows', true, 'Авто'],
     ['groq', 'Groq Whisper', 'whisper-large-v3-turbo · автоязык RU/EN без окон Windows', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
-    ['gemini', 'Gemini 2.5 Flash', 'Аудио через API-ключ Gemini · автоязык RU/EN', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Нет ключа'],
+    ['gemini', 'Gemini 2.5 Flash', 'Скоро появится.', !DISABLED_PROVIDERS.has('gemini') && !!providersState.gemini?.connected, DISABLED_PROVIDERS.has('gemini') ? 'Скоро' : (providersState.gemini?.connected ? 'Подключён' : 'Нет ключа')],
     ['windows', 'Диктовка Windows (Win+H)', 'Без ключей, но язык = текущая раскладка ПК; закрывается на ×', true, 'Встроен'],
   ];
   for (const [id, title, sub, enabled, badge] of defs) {
@@ -728,18 +730,20 @@ function renderInitialProvidersList() {
   mpProviderList.replaceChildren();
   for (const p of PROVIDERS) {
     const meta = PROVIDER_META[p];
-    const row = el('div', 'mpItemRow');
+    const isDisabled = DISABLED_PROVIDERS.has(p);
+    const row = el('div', 'mpItemRow' + (isDisabled ? ' disabledRow' : ''));
     const mainBtn = el('button', 'mpRowMain m3-layer');
     mainBtn.type = 'button';
+    mainBtn.disabled = isDisabled;
     const badge = el('span', 'mpLogoBadge');
     badge.dataset.p = p;
     badge.append(providerIcon(p, 18));
     const textWrap = el('span', 'mpRowText');
     textWrap.append(el('span', 'mpRowTitle', meta.label));
-    textWrap.append(el('span', 'mpRowSub', p === 'openai' ? 'Вход через браузер' : 'API-ключ'));
+    textWrap.append(el('span', 'mpRowSub', isDisabled ? 'Скоро появится' : (p === 'openai' ? 'Вход через браузер' : 'API-ключ')));
     mainBtn.append(badge, textWrap);
-    mainBtn.addEventListener('click', e => { if (e.isTrusted) openConnectSheet(p); });
-    row.append(mainBtn, el('span', 'mpConnectBadge', 'Вход'));
+    if (!isDisabled) mainBtn.addEventListener('click', e => { if (e.isTrusted) openConnectSheet(p); });
+    row.append(mainBtn, el('span', 'mpConnectBadge', isDisabled ? 'Скоро' : 'Вход'));
     mpProviderList.append(row);
   }
 }
@@ -781,6 +785,14 @@ function updateProviderUi() {
       $('#btn-openai-login').hidden = !!st.connected;
       $('#btn-openai-logout').hidden = !st.connected;
       $('#link-openai-usage').hidden = !st.connected;
+    } else if (DISABLED_PROVIDERS.has(p)) {
+      if (pill) { pill.textContent = 'Скоро'; pill.classList.remove('ok'); }
+      const hintEl = $(`#hint-${p}`);
+      if (hintEl) hintEl.textContent = 'Скоро появится.';
+      const formEl = $(`#form-${p}`);
+      if (formEl) formEl.hidden = true;
+      const connEl = $(`#connected-${p}`);
+      if (connEl) connEl.hidden = true;
     } else if (p === 'anthropic') {
       $('#hint-anthropic').textContent = st.connected ? `Ключ: ${st.hint || 'активен'}.` : PROVIDER_META.anthropic.connectHint;
       $('#form-anthropic').hidden = !!st.connected;
@@ -1610,7 +1622,7 @@ async function runAgentLoop() {
     for (let step = 0; step < 8; step++) {
       if (agentAborted) break;
       setStatus(true, '');
-      const snap = await sendRuntimeAsync({ type: 'glint-agent-snapshot' });
+      const snap = await sendRuntimeAsync({ type: 'glint-agent-snapshot', goal });
       if (!snap.ok) {
         finalAnswer = snap.error || 'Не удалось прочитать страницу.';
         break;
@@ -1625,6 +1637,7 @@ async function runAgentLoop() {
         connection: st.connection,
         model: model.id,
         effort,
+        fast_agent: agentFast,
         goal,
         page: {
           url: snap.url,
@@ -2134,10 +2147,11 @@ async function loadPrefs() {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
       'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight',
+      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast',
     ]);
     if (typeof p.agentMode === 'boolean') agentMode = p.agentMode;
     if (typeof p.agentHighlight === 'boolean') agentHighlight = p.agentHighlight;
+    if (typeof p.agentFast === 'boolean') agentFast = p.agentFast;
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
     if (p.voiceCache && typeof p.voiceCache === 'object') {
       voiceState = { groq_connected: !!p.voiceCache.groq_connected, groq_hint: p.voiceCache.groq_hint || '' };
@@ -2178,6 +2192,7 @@ async function loadPrefs() {
   $('#pref-autosend').checked = autoSend;
   $('#pref-context').checked = attachByDefault;
   $('#pref-agent-highlight').checked = agentHighlight;
+  $('#pref-agent-fast').checked = agentFast;
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
@@ -2546,6 +2561,7 @@ $('#btn-groq-disconnect').addEventListener('click', () => run('voice_config', { 
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
 $('#pref-agent-highlight').addEventListener('change', e => { agentHighlight = !!e.target.checked; chrome.storage.local.set({ agentHighlight }).catch(() => {}); });
+$('#pref-agent-fast').addEventListener('change', e => { agentFast = !!e.target.checked; chrome.storage.local.set({ agentFast }).catch(() => {}); });
 
 voiceBtn.addEventListener('mousedown', e => e.preventDefault());
 voiceBtn.addEventListener('click', toggleVoice);

@@ -694,6 +694,43 @@ class ShoppingTests(unittest.TestCase):
         self.assertEqual(mock_post.call_args.kwargs['json']['reasoning'], {'effort': 'low'})
         self.assertEqual(out, '{"action":"highlight","id":5,"done":true,"answer":"ok"}')
 
+    def test_handle_agent_step_prefers_gpt6_luna_when_fast(self):
+        fake_vault = {
+            'version': 2,
+            'providers': {
+                'openai': {
+                    'access_token': 'tok',
+                    'connection': 'c1',
+                    'expires': 9999999999,
+                    'models': [
+                        {'id': 'gpt-6.2-sol', 'label': 'GPT-6.2-Sol'},
+                        {'id': 'gpt-6-luna', 'label': 'GPT-6-Luna'},
+                    ],
+                },
+                'anthropic': {}, 'gemini': {}, 'gigachat': {},
+            },
+            'voice': {},
+        }
+        fake_ctx = mock.MagicMock()
+        fake_ctx.__enter__.return_value = None
+        emitted = []
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge, 'call_provider_text', return_value='{"action":"highlight","id":4,"label":"Горячие клавиши","done":true,"answer":"Готово"}') as mock_call, \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_agent_step({
+                'provider': 'openai',
+                'connection': 'c1',
+                'model': 'gpt-6.2-sol',
+                'effort': 'high',
+                'fast_agent': True,
+                'goal': 'Покажи горячие клавиши',
+                'page': {'url': 'https://github.com/TheRofli/GLINT', 'title': 'GLINT', 'elements': [{'id': 4, 'tag': 'h2', 'text': 'Горячие клавиши', 'y': 2100}]},
+            })
+        self.assertEqual(mock_call.call_args.args[2], 'gpt-6-luna')
+        self.assertEqual(mock_call.call_args.kwargs['effort'], 'low')
+        self.assertEqual(emitted[0][1]['plan']['action'], 'highlight')
+
 
 if __name__ == '__main__':
     unittest.main()

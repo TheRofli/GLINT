@@ -576,6 +576,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       const [{ result }] = await chrome.scripting.executeScript({
         target: { tabId: tab.id, frameIds: [0] },
         func: domSnapshotFn,
+        args: [String(message.goal || '')],
       });
       if (!result) return reply({ ok: false, error: 'Не удалось прочитать элементы страницы.' });
       reply({ ok: true, tabId: tab.id, ...result });
@@ -661,14 +662,14 @@ function waitForTabComplete(tabId, timeoutMs = 4000) {
   });
 }
 
-// Self-contained DOM element map extractor for GLINT Agent mode (skips sensitive inputs)
-function domSnapshotFn() {
+// Self-contained full-page goal-aware DOM element map extractor for GLINT Agent mode
+function domSnapshotFn(goal) {
   for (const old of document.querySelectorAll('[data-glint-id]')) {
     old.removeAttribute('data-glint-id');
   }
   const SENSITIVE_RE = /passw|cvv|cvc|card.?num|cc-|otp|pin|secret|token/i;
   const isSensitive = el => {
-    if (!el || el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
+    if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
     const t = String(el.getAttribute('type') || '').toLowerCase();
     if (t === 'password' || t === 'hidden' || t === 'file') return true;
     const meta = [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label')].filter(Boolean).join(' ');
@@ -680,10 +681,30 @@ function domSnapshotFn() {
     const cs = getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.05;
   };
+  const STOP_WORDS = new Set(['как', 'что', 'где', 'кто', 'мне', 'это', 'для', 'или', 'при', 'без', 'под', 'над', 'про', 'покажи', 'открой', 'нажми', 'перейди', 'найди', 'сделай', 'please', 'open', 'show', 'click', 'find', 'the', 'and', 'for']);
+  const tokens = [];
+  for (const raw of String(goal || '').toLowerCase().split(/[^\p{L}\p{N}_-]+/u)) {
+    if (raw.length < 3 || STOP_WORDS.has(raw)) continue;
+    tokens.push(raw);
+    if (raw.length >= 6) tokens.push(raw.slice(0, 5));
+  }
+  const uniqueTokens = [...new Set(tokens)];
+  const matchScore = text => {
+    if (!uniqueTokens.length || !text) return 0;
+    const low = text.toLowerCase();
+    let hits = 0;
+    for (const tok of uniqueTokens) {
+      if (low.includes(tok)) hits++;
+    }
+    return hits * 45;
+  };
+
   const vh = window.innerHeight || 800;
   const vw = window.innerWidth || 1280;
-  const selector = 'a[href], button, [role="button"], [role="link"], [role="tab"], input, textarea, select, summary, h1, h2, h3';
-  const candidates = [];
+  const sy = window.scrollY || 0;
+  const selector = 'a[href], button, [role="button"], [role="link"], [role="tab"], input, textarea, select, summary, h1, h2, h3, h4';
+  const headingItems = [];
+  const otherItems = [];
   const seen = new Set();
 
   for (const node of document.querySelectorAll(selector)) {
@@ -695,18 +716,24 @@ function domSnapshotFn() {
     const href = tag === 'a' && /^https?:\/\//i.test(node.href || '') ? node.href.slice(0, 220) : '';
     if (!text && !placeholder && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
     const inView = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+    const isHeading = /^h[1-4]$/.test(tag);
     const isInteractive = ['a', 'button', 'input', 'textarea', 'select', 'summary'].includes(tag) || ['button', 'link', 'tab'].includes(node.getAttribute('role') || '');
-    const score = (inView ? 10 : 0) + (isInteractive ? 5 : 0) + (href && !href.includes('#') ? 2 : 0);
+    const kwScore = matchScore(text + ' ' + placeholder + ' ' + href);
+    const score = kwScore + (isHeading ? 15 : 0) + (inView ? 10 : 0) + (isInteractive ? 5 : 0) + (href && !href.includes('#') ? 2 : 0);
     seen.add(node);
-    candidates.push({ node, tag, role: String(node.getAttribute('role') || ''), text, href, inputType: tag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '', placeholder, inView, score });
+    const entry = { node, tag, role: String(node.getAttribute('role') || ''), text, href, inputType: tag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '', placeholder, inView, y: Math.round(r.top + sy), score };
+    if (isHeading) headingItems.push(entry);
+    else otherItems.push(entry);
   }
 
-  candidates.sort((a, b) => b.score - a.score);
-  const chosen = candidates.slice(0, 65);
+  headingItems.sort((a, b) => b.score - a.score || a.y - b.y);
+  otherItems.sort((a, b) => b.score - a.score);
+  const chosen = [...headingItems.slice(0, 25), ...otherItems.slice(0, 55)].slice(0, 80);
+
   const elements = chosen.map((c, idx) => {
     const id = idx + 1;
     c.node.setAttribute('data-glint-id', String(id));
-    const item = { id, tag: c.tag, text: c.text, inView: c.inView };
+    const item = { id, tag: c.tag, text: c.text, inView: c.inView, y: c.y };
     if (c.role) item.role = c.role;
     if (c.href) item.href = c.href;
     if (c.inputType) item.inputType = c.inputType;
@@ -726,7 +753,7 @@ function domSnapshotFn() {
     url: location.href,
     title: (document.title || '').trim().slice(0, 180),
     domain: location.hostname.replace(/^www\./, ''),
-    scrollY: Math.round(window.scrollY || 0),
+    scrollY: Math.round(sy),
     scrollHeight: Math.round(document.documentElement.scrollHeight || 0),
     viewportHeight: Math.round(vh),
     excerpt,
@@ -734,9 +761,10 @@ function domSnapshotFn() {
   };
 }
 
-// Self-contained on-page M3 spotlight highlighter & safe DOM executor
+// Self-contained animated click cursor + whole-section M3 spotlight highlighter
 function execPageActionFn(act) {
-  const HOST_ID = '__glint_spotlight_host';
+  const SPOT_ID = '__glint_spotlight_host';
+  const CURSOR_ID = '__glint_cursor_host';
   const SENSITIVE_RE = /passw|cvv|cvc|card.?num|cc-|otp|pin|secret|token/i;
   const isSensitive = el => {
     if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
@@ -745,29 +773,60 @@ function execPageActionFn(act) {
     const meta = [el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('placeholder'), el.getAttribute('aria-label')].filter(Boolean).join(' ');
     return SENSITIVE_RE.test(meta);
   };
-  const removeSpot = () => {
-    const old = document.getElementById(HOST_ID);
-    if (old) old.remove();
+  const removeOverlays = () => {
+    document.getElementById(SPOT_ID)?.remove();
+    document.getElementById(CURSOR_ID)?.remove();
   };
-  const showSpot = (el, label, autoHideMs = 7000) => {
-    removeSpot();
+
+  const getSectionRect = el => {
+    const rects = [el.getBoundingClientRect()];
+    if (/^H[1-4]$/.test(el.tagName)) {
+      const parent = el.parentElement;
+      const anchor = parent && parent.classList && parent.classList.contains('markdown-heading') ? parent : el;
+      let cur = anchor.nextElementSibling;
+      let steps = 0;
+      const baseTop = rects[0].top;
+      while (cur && steps < 5) {
+        if (/^H[1-4]$/.test(cur.tagName) || (cur.classList && cur.classList.contains('markdown-heading'))) break;
+        if (['TABLE', 'P', 'UL', 'OL', 'PRE', 'DIV', 'BLOCKQUOTE', 'DL'].includes(cur.tagName)) {
+          const cr = cur.getBoundingClientRect();
+          if (cr.width > 16 && cr.height > 12) {
+            if (cr.bottom - baseTop > 520) break;
+            rects.push(cr);
+            steps++;
+            // Stop cleanly right after a table so we don't accidentally swallow unrelated blocks
+            if (cur.tagName === 'TABLE') break;
+          }
+        }
+        cur = cur.nextElementSibling;
+      }
+    }
+    const left = Math.min(...rects.map(r => r.left));
+    const top = Math.min(...rects.map(r => r.top));
+    const right = Math.max(...rects.map(r => r.right));
+    const bottom = Math.max(...rects.map(r => r.bottom));
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  };
+
+  const showSectionSpotlight = (el, label, autoHideMs = 9000) => {
+    removeOverlays();
     const host = document.createElement('div');
-    host.id = HOST_ID;
+    host.id = SPOT_ID;
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
     const root = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
     style.textContent = `
       @keyframes glintPulse {
-        0%, 100% { box-shadow: 0 0 0 3px rgba(208,188,255,0.9), 0 0 22px rgba(127,207,255,0.45); }
-        50% { box-shadow: 0 0 0 5px rgba(127,207,255,0.95), 0 0 34px rgba(208,188,255,0.65); }
+        0%, 100% { box-shadow: 0 0 0 3px rgba(208,188,255,0.88), 0 0 22px rgba(127,207,255,0.40); }
+        50% { box-shadow: 0 0 0 5px rgba(127,207,255,0.92), 0 0 34px rgba(208,188,255,0.62); }
       }
       .ring {
         position: fixed;
-        border-radius: 12px;
-        background: rgba(208, 188, 255, 0.10);
+        border-radius: 14px;
+        background: rgba(208, 188, 255, 0.08);
         border: 2px solid #eaddff;
-        animation: glintPulse 1.5s ease-in-out infinite;
-        transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+        animation: glintPulse 1.6s ease-in-out infinite;
+        transition: top 0.14s ease, left 0.14s ease, width 0.14s ease, height 0.14s ease;
       }
       .badge {
         position: fixed;
@@ -794,8 +853,8 @@ function execPageActionFn(act) {
 
     const place = () => {
       if (!host.isConnected || !el.isConnected) return;
-      const r = el.getBoundingClientRect();
-      const pad = 4;
+      const r = getSectionRect(el);
+      const pad = 6;
       ring.style.left = Math.max(0, r.left - pad) + 'px';
       ring.style.top = Math.max(0, r.top - pad) + 'px';
       ring.style.width = Math.max(24, r.width + pad * 2) + 'px';
@@ -808,25 +867,112 @@ function execPageActionFn(act) {
       badge.style.top = bTop + 'px';
     };
     place();
+    setTimeout(place, 260);
+    setTimeout(place, 520);
     const onScroll = () => place();
     const cleanup = () => {
       window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('pointerdown', onDismiss, true);
+      window.removeEventListener('pointerdown', cleanup, true);
       window.removeEventListener('keydown', onKey, true);
       clearTimeout(timer);
-      removeSpot();
+      host.remove();
     };
-    const onDismiss = () => cleanup();
     const onKey = e => { if (e.key === 'Escape') cleanup(); };
     window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('pointerdown', onDismiss, true);
+    window.addEventListener('pointerdown', cleanup, true);
     window.addEventListener('keydown', onKey, true);
     const timer = setTimeout(cleanup, autoHideMs);
   };
 
+  const showClickCursor = (el, onClickReady) => {
+    removeOverlays();
+    const r = el.getBoundingClientRect();
+    const cx = Math.max(12, Math.min((window.innerWidth || 1280) - 12, r.left + r.width / 2));
+    const cy = Math.max(12, Math.min((window.innerHeight || 800) - 12, r.top + r.height / 2));
+    const startX = Math.max(16, Math.min((window.innerWidth || 1280) - 40, cx + 64));
+    const startY = Math.max(16, Math.min((window.innerHeight || 800) - 40, cy + 56));
+
+    const host = document.createElement('div');
+    host.id = CURSOR_ID;
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      .ptr {
+        position: fixed;
+        left: ${startX}px;
+        top: ${startY}px;
+        width: 24px;
+        height: 24px;
+        transform: translate(-3px, -2px) scale(1);
+        filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
+        transition: left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.1s ease, opacity 0.22s ease;
+      }
+      .ptr.at { left: ${cx}px; top: ${cy}px; }
+      .ptr.press { transform: translate(-3px, -2px) scale(0.82); }
+      .ptr.fade { opacity: 0; }
+      .ripple {
+        position: fixed;
+        left: ${cx}px;
+        top: ${cy}px;
+        width: 14px;
+        height: 14px;
+        margin: -7px 0 0 -7px;
+        border-radius: 999px;
+        border: 2.5px solid #7fcfff;
+        background: rgba(208, 188, 255, 0.32);
+        opacity: 0;
+        transform: scale(0.5);
+        pointer-events: none;
+      }
+      @keyframes glintRipple {
+        0% { opacity: 0.95; transform: scale(0.5); }
+        100% { opacity: 0; transform: scale(3.4); }
+      }
+      .ripple.go { animation: glintRipple 0.42s cubic-bezier(0.2, 0, 0, 1) forwards; }
+    `;
+    const ripple = document.createElement('div');
+    ripple.className = 'ripple';
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'ptr');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M4.5 3.5 18.5 11.2 11.4 13 8.8 20.2 4.5 3.5Z');
+    path.setAttribute('fill', '#eaddff');
+    path.setAttribute('stroke', '#1d1b20');
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    root.append(style, ripple, svg);
+    document.documentElement.append(host);
+
+    const cleanup = () => {
+      window.removeEventListener('popstate', cleanup);
+      window.removeEventListener('hashchange', cleanup);
+      document.removeEventListener('turbo:load', cleanup);
+      host.remove();
+    };
+    window.addEventListener('popstate', cleanup);
+    window.addEventListener('hashchange', cleanup);
+    document.addEventListener('turbo:load', cleanup);
+
+    requestAnimationFrame(() => svg.classList.add('at'));
+    setTimeout(() => {
+      svg.classList.add('press');
+      ripple.classList.add('go');
+      onClickReady();
+    }, 210);
+    setTimeout(() => {
+      svg.classList.remove('press');
+      svg.classList.add('fade');
+    }, 340);
+    setTimeout(cleanup, 620);
+  };
+
   const kind = String(act?.action || '');
   if (kind === 'clear_highlight') {
-    removeSpot();
+    removeOverlays();
     return { ok: true };
   }
   if (kind === 'scroll') {
@@ -845,16 +991,24 @@ function execPageActionFn(act) {
   target.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
   if (kind === 'highlight') {
-    if (allowSpot) showSpot(target, act.label || 'Здесь', 9000);
+    if (allowSpot) showSectionSpotlight(target, act.label || 'Здесь', 9000);
     return { ok: true, text: (target.innerText || target.textContent || '').trim().slice(0, 80) };
   }
 
   if (kind === 'click') {
     const text = (target.innerText || target.textContent || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const href = target.tagName === 'A' ? (target.href || '') : '';
-    if (allowSpot) showSpot(target, act.label || text || 'Нажимаю…', 2600);
+    if (!allowSpot) {
+      try {
+        if (target.focus) target.focus({ preventScroll: true });
+        target.click();
+        return { ok: true, text, href };
+      } catch (e) {
+        return { ok: false, error: e?.message || 'Не удалось нажать.' };
+      }
+    }
     return new Promise(resolve => {
-      setTimeout(() => {
+      showClickCursor(target, () => {
         try {
           if (target.focus) target.focus({ preventScroll: true });
           target.click();
@@ -862,14 +1016,14 @@ function execPageActionFn(act) {
         } catch (e) {
           resolve({ ok: false, error: e?.message || 'Не удалось нажать.' });
         }
-      }, allowSpot ? 240 : 60);
+      });
     });
   }
 
   if (kind === 'type') {
     if (isSensitive(target)) return { ok: false, error: 'Поля паролей и карт заблокированы для безопасности.' };
     const val = String(act.text ?? '');
-    if (allowSpot) showSpot(target, act.label || 'Заполняю поле…', 2600);
+    if (allowSpot) showSectionSpotlight(target, act.label || 'Заполняю поле…', 2400);
     try {
       target.focus({ preventScroll: true });
       if (target.isContentEditable) {
@@ -897,7 +1051,7 @@ function execPageActionFn(act) {
     const wanted = String(act.value ?? '').trim().toLowerCase();
     const opt = [...target.options].find(o => o.value.toLowerCase() === wanted || o.textContent.trim().toLowerCase().includes(wanted));
     if (!opt) return { ok: false, error: 'Нужный вариант в списке не найден.' };
-    if (allowSpot) showSpot(target, act.label || opt.textContent.trim(), 2600);
+    if (allowSpot) showSectionSpotlight(target, act.label || opt.textContent.trim(), 2400);
     target.value = opt.value;
     target.dispatchEvent(new Event('input', { bubbles: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));

@@ -127,6 +127,13 @@
             <span class="m3-track"><span class="m3-handle"></span></span>
           </span>
         </label>
+        <label class="switchRow">
+          <span>Быстрый агент (GPT-6-Luna)</span>
+          <span class="m3-switch">
+            <input id="pref-agent-fast" type="checkbox" checked>
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
+        </label>
       </div>
     </div>
 
@@ -182,41 +189,41 @@
           </div>
         </div>
 
-        <div class="providerCard" data-card="anthropic">
+        <div class="providerCard disabledCard" data-card="anthropic">
           <div class="cardTop">
             <div class="cardTitle"><span class="cardIcon"></span><strong>Claude</strong></div>
-            <span class="statePill" id="state-anthropic">Не подключён</span>
+            <span class="statePill" id="state-anthropic">Скоро</span>
           </div>
-          <p class="cardHint" id="hint-anthropic">Anthropic API. Ключ шифруется локально через Windows DPAPI.</p>
-          <div class="fieldStack" id="form-anthropic">
-            <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic">
+          <p class="cardHint" id="hint-anthropic">Скоро появится.</p>
+          <div class="fieldStack" id="form-anthropic" hidden>
+            <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic" disabled>
             <div class="cardActions">
-              <button id="btn-anthropic-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+              <button id="btn-anthropic-connect" class="primaryBtn m3-layer" type="button" disabled>Подключить</button>
               <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Открыть Console ↗</a>
             </div>
           </div>
           <div class="cardActions" id="connected-anthropic" hidden>
             <a class="ghostLink" href="https://console.anthropic.com/settings/billing" target="_blank" rel="noopener noreferrer">Биллинг ↗</a>
-            <button id="btn-anthropic-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+            <button id="btn-anthropic-logout" class="ghostBtn danger m3-layer" type="button" disabled>Отключить</button>
           </div>
         </div>
 
-        <div class="providerCard" data-card="gemini">
+        <div class="providerCard disabledCard" data-card="gemini">
           <div class="cardTop">
             <div class="cardTitle"><span class="cardIcon"></span><strong>Gemini</strong></div>
-            <span class="statePill" id="state-gemini">Не подключён</span>
+            <span class="statePill" id="state-gemini">Скоро</span>
           </div>
-          <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking и живой стрим.</p>
-          <div class="fieldStack" id="form-gemini">
-            <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini">
+          <p class="cardHint" id="hint-gemini">Скоро появится.</p>
+          <div class="fieldStack" id="form-gemini" hidden>
+            <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini" disabled>
             <div class="cardActions">
-              <button id="btn-gemini-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+              <button id="btn-gemini-connect" class="primaryBtn m3-layer" type="button" disabled>Подключить</button>
               <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">AI Studio ↗</a>
             </div>
           </div>
           <div class="cardActions" id="connected-gemini" hidden>
             <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Ключи ↗</a>
-            <button id="btn-gemini-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+            <button id="btn-gemini-logout" class="ghostBtn danger m3-layer" type="button" disabled>Отключить</button>
           </div>
         </div>
 
