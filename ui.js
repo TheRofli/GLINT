@@ -1,60 +1,51 @@
 'use strict';
-// Local vector & crisp pixel-grid SVG icons. Zero CDN, zero page styles.
+// Local Material Design 3 vector icons & Vela angular Gemini-violet mark. Zero CDN.
 
-function makeSvg(size, viewBox = '0 0 24 24', crisp = false) {
+function makeSvg(size, viewBox = '0 0 24 24') {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('viewBox', viewBox);
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
   svg.setAttribute('aria-hidden', 'true');
-  if (crisp) svg.setAttribute('shape-rendering', 'crispEdges');
   return { ns, svg };
 }
 
 function searchIcon(name, size = 18) {
-  // Crisp 8x8 pixel-art brand spark (OMP x Yandex aesthetic)
-  if (name === 'pixelSpark') {
-    const { ns, svg } = makeSvg(size, '0 0 8 8', true);
-    const pixels = [
-      // [x, y, fill]
-      [3, 0, '#8f5cff'], [4, 0, '#f052a5'],
-      [3, 1, '#a370ff'], [4, 1, '#f052a5'],
-      [2, 2, '#8f5cff'], [3, 2, '#f5f5fa'], [4, 2, '#f5f5fa'], [5, 2, '#f052a5'],
-      [0, 3, '#6ae0f0'], [1, 3, '#8f5cff'], [2, 3, '#f5f5fa'], [3, 3, '#ffffff'],
-      [4, 3, '#ffffff'], [5, 3, '#f5f5fa'], [6, 3, '#f052a5'], [7, 3, '#ff85c4'],
-      [0, 4, '#6ae0f0'], [1, 4, '#8f5cff'], [2, 4, '#f5f5fa'], [3, 4, '#ffffff'],
-      [4, 4, '#ffffff'], [5, 4, '#f5f5fa'], [6, 4, '#f052a5'], [7, 4, '#ff85c4'],
-      [2, 5, '#8f5cff'], [3, 5, '#f5f5fa'], [4, 5, '#f5f5fa'], [5, 5, '#f052a5'],
-      [3, 6, '#8f5cff'], [4, 6, '#f052a5'],
-      [3, 7, '#6ae0f0'], [4, 7, '#ff85c4'],
+  // Angular 4-point faceted Gemini diamond-star matching icon128.png
+  if (name === 'velaMark' || name === 'pixelSpark') {
+    const { ns, svg } = makeSvg(size, '0 0 24 24');
+    const facets = [
+      ['12,12 8.9,8.9 12,1.5', '#ffffff'],
+      ['12,12 12,1.5 15.1,8.9', '#ede6ff'],
+      ['12,12 15.1,8.9 22.5,12', '#d7b8ff'],
+      ['12,12 22.5,12 15.1,15.1', '#c78cff'],
+      ['12,12 15.1,15.1 12,22.5', '#f472b6'],
+      ['12,12 12,22.5 8.9,15.1', '#d8b4fe'],
+      ['12,12 8.9,15.1 1.5,12', '#a78bfa'],
+      ['12,12 1.5,12 8.9,8.9', '#818cf8'],
     ];
-    for (const [x, y, fill] of pixels) {
-      const r = document.createElementNS(ns, 'rect');
-      r.setAttribute('x', String(x));
-      r.setAttribute('y', String(y));
-      r.setAttribute('width', '1');
-      r.setAttribute('height', '1');
-      r.setAttribute('fill', fill);
-      svg.append(r);
+    for (const [points, fill] of facets) {
+      const poly = document.createElementNS(ns, 'polygon');
+      poly.setAttribute('points', points);
+      poly.setAttribute('fill', fill);
+      svg.append(poly);
     }
+    // Crisp small angular diamond satellite
+    const sat = document.createElementNS(ns, 'polygon');
+    sat.setAttribute('points', '19.4,2.2 20.1,3.9 21.8,4.6 20.1,5.3 19.4,7 18.7,5.3 17,4.6 18.7,3.9');
+    sat.setAttribute('fill', '#f9a8d4');
+    svg.append(sat);
     return svg;
   }
 
-  // Pixel provider badges (crisp 6x6 dot emblems)
   if (name === 'anthropic') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
     svg.setAttribute('fill', 'none');
     svg.setAttribute('stroke', 'currentColor');
     svg.setAttribute('stroke-width', '2');
     svg.setAttribute('stroke-linecap', 'square');
-    const lines = [
-      'M12 3v18',
-      'M3 12h18',
-      'M5.6 5.6l12.8 12.8',
-      'M18.4 5.6 5.6 18.4',
-    ];
-    for (const d of lines) {
+    for (const d of ['M12 3v18', 'M3 12h18', 'M5.6 5.6l12.8 12.8', 'M18.4 5.6 5.6 18.4']) {
       const p = document.createElementNS(ns, 'path');
       p.setAttribute('d', d);
       svg.append(p);
@@ -95,6 +86,8 @@ function searchIcon(name, size = 18) {
   }
 
   const paths = {
+    back: 'M19 12H5 M12 19l-7-7 7-7',
+    check: 'm5 12 5 5L20 7',
     temp: 'M7 3.4A9.2 9.2 0 0 1 11 2.5 M15 3a9 9 0 0 1 4.5 3.6 M21 10.4a9 9 0 0 1-.7 5.5 M18 19a9 9 0 0 1-5.3 2 M9 20.6 3 21l1.2-5 M3 12.5a9 9 0 0 1 1.2-5.2',
     open: 'M14 4h6v6 M20 4 10 14 M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5',
     close: 'M5.5 5.5 18.5 18.5 M18.5 5.5 5.5 18.5',
@@ -114,15 +107,13 @@ function searchIcon(name, size = 18) {
     shrink: 'M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7',
     edit: 'M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
     down: 'M12 5v14 m-6-6 6 6 6-6',
-    brain: 'M9 3h6 M10 3v5l-4 8a3 3 0 0 0 2.7 4h6.6A3 3 0 0 0 18 16l-4-8V3',
-    sliders: 'M4 6h10 M18 6h2 M4 12h4 M12 12h8 M4 18h12 M20 18h0 M14 4v4 M8 10v4 M16 16v4',
     refresh: 'M21 12a9 9 0 1 1-2.6-6.4 M21 3v6h-6',
   };
 
   const { ns, svg } = makeSvg(size, '0 0 24 24');
   svg.setAttribute('fill', name === 'stop' ? 'currentColor' : 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.85');
+  svg.setAttribute('stroke-width', '1.9');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   const p = document.createElementNS(ns, 'path');

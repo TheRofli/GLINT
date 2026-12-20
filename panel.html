@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Поиск с AI</title>
+  <title>Vela</title>
   <link rel="stylesheet" href="panel.css">
   <script defer src="ui.js"></script>
   <script defer src="markdown.js"></script>
@@ -12,39 +12,40 @@
 <body>
   <header>
     <div class="brand">
+      <button id="backBtn" class="iconBtn m3-layer" type="button" title="Назад" aria-label="Назад" hidden></button>
       <span id="brandIcon" class="brandIcon"></span>
-      <span class="brandText">Search AI</span>
+      <span class="brandText">Vela</span>
       <span class="versionTag">v1.0</span>
     </div>
     <div class="actions">
-      <button id="providersBtn" class="iconBtn" type="button" title="Провайдеры и настройки" aria-label="Провайдеры и настройки" aria-expanded="false">
+      <button id="providersBtn" class="iconBtn m3-layer" type="button" title="Провайдеры и настройки" aria-label="Провайдеры и настройки" aria-expanded="false">
         <span id="providersIcon"></span>
         <span id="providerDot" class="statusDot" hidden></span>
       </button>
-      <button id="contextBtn" class="iconBtn" type="button" title="Контекст выдачи (выкл)" aria-label="Учитывать результаты со страницы" aria-pressed="false">
+      <button id="contextBtn" class="iconBtn m3-layer" type="button" title="Контекст страницы (выкл)" aria-label="Учитывать контекст страницы" aria-pressed="false">
         <span id="contextIcon"></span>
         <span id="contextCount" class="miniBadge" hidden></span>
       </button>
-      <button id="themeBtn" class="iconBtn" type="button" title="Тема оформления" aria-label="Сменить тему"></button>
-      <button id="widthBtn" class="iconBtn" type="button" title="Шире / уже" aria-label="Переключить ширину панели"></button>
-      <button id="newChatBtn" class="iconBtn" type="button" title="Новый чат" aria-label="Новый чат"></button>
-      <button id="closeBtn" class="iconBtn" type="button" title="Свернуть панель (Esc / Alt+G)" aria-label="Свернуть панель"></button>
+      <button id="themeBtn" class="iconBtn m3-layer" type="button" title="Тема оформления" aria-label="Сменить тему"></button>
+      <button id="widthBtn" class="iconBtn m3-layer" type="button" title="Шире / уже" aria-label="Переключить ширину панели"></button>
+      <button id="newChatBtn" class="iconBtn m3-layer" type="button" title="Новый чат" aria-label="Новый чат"></button>
+      <button id="closeBtn" class="iconBtn m3-layer" type="button" title="Свернуть панель (Esc / Alt+G)" aria-label="Свернуть панель"></button>
     </div>
   </header>
 
   <section id="controls" aria-label="Провайдер и параметры модели">
     <div class="providerTabs" role="tablist" aria-label="Провайдер">
-      <button class="providerTab" type="button" role="tab" data-provider="openai" aria-selected="false">
+      <button class="providerTab m3-layer" type="button" role="tab" data-provider="openai" aria-selected="false">
         <span class="tabDot"></span>
         <span class="tabIcon"></span>
         <span>ChatGPT</span>
       </button>
-      <button class="providerTab" type="button" role="tab" data-provider="anthropic" aria-selected="false">
+      <button class="providerTab m3-layer" type="button" role="tab" data-provider="anthropic" aria-selected="false">
         <span class="tabDot"></span>
         <span class="tabIcon"></span>
         <span>Claude</span>
       </button>
-      <button class="providerTab" type="button" role="tab" data-provider="gigachat" aria-selected="false">
+      <button class="providerTab m3-layer" type="button" role="tab" data-provider="gigachat" aria-selected="false">
         <span class="tabDot"></span>
         <span class="tabIcon"></span>
         <span>GigaChat</span>
@@ -60,17 +61,20 @@
         <span class="microLabel">EFFORT</span>
         <select id="effort" aria-label="Уровень рассуждения" disabled></select>
       </label>
-      <button id="refreshModelsBtn" class="iconBtn smallBtn" type="button" title="Обновить список моделей" aria-label="Обновить список моделей"></button>
+      <button id="refreshModelsBtn" class="iconBtn smallBtn m3-layer" type="button" title="Обновить список моделей" aria-label="Обновить список моделей"></button>
     </div>
   </section>
 
   <aside id="providersDrawer" aria-label="Подключение провайдеров" hidden>
     <div class="drawerHead">
-      <div>
+      <button id="drawerBackBtn" class="backRowBtn m3-layer" type="button" aria-label="Назад к чату">
+        <span id="drawerBackIcon"></span>
+        <span>Назад</span>
+      </button>
+      <div class="drawerTitleBlock">
         <span class="microLabel">PROVIDERS &amp; PREFS</span>
         <h2>Подключения</h2>
       </div>
-      <button id="drawerCloseBtn" class="iconBtn smallBtn" type="button" aria-label="Закрыть настройки"></button>
     </div>
 
     <div class="providerCard" data-card="openai">
@@ -80,9 +84,9 @@
       </div>
       <p class="cardHint" id="hint-openai">Sign in with ChatGPT (OAuth PKCE). Используется твой тариф, API-ключ не нужен.</p>
       <div class="cardActions">
-        <button id="btn-openai-login" class="primaryBtn" type="button">Войти через ChatGPT ↗</button>
+        <button id="btn-openai-login" class="primaryBtn m3-layer" type="button">Войти через ChatGPT ↗</button>
         <a id="link-openai-usage" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Лимиты ↗</a>
-        <button id="btn-openai-logout" class="ghostBtn danger" type="button" hidden>Выйти</button>
+        <button id="btn-openai-logout" class="ghostBtn m3-layer danger" type="button" hidden>Выйти</button>
       </div>
     </div>
 
@@ -95,12 +99,12 @@
       <div class="fieldStack" id="form-anthropic">
         <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic">
         <div class="cardActions">
-          <button id="btn-anthropic-connect" class="primaryBtn" type="button">Подключить</button>
+          <button id="btn-anthropic-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
           <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Взять ключ ↗</a>
         </div>
       </div>
       <div class="cardActions" id="connected-anthropic" hidden>
-        <button id="btn-anthropic-logout" class="ghostBtn danger" type="button">Отключить</button>
+        <button id="btn-anthropic-logout" class="ghostBtn m3-layer danger" type="button">Отключить</button>
       </div>
     </div>
 
@@ -117,29 +121,38 @@
           <option value="GIGACHAT_API_CORP">GIGACHAT_API_CORP (корп.)</option>
         </select>
         <input id="input-gigachat-key" type="password" autocomplete="off" spellcheck="false" placeholder="Authorization Key (Base64)" aria-label="Authorization Key GigaChat">
-        <label class="checkRow">
-          <input id="input-gigachat-insecure" type="checkbox">
+        <label class="switchRow">
           <span>Пропустить проверку сертификата НУЦ Минцифры</span>
+          <span class="m3-switch">
+            <input id="input-gigachat-insecure" type="checkbox">
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
         </label>
         <div class="cardActions">
-          <button id="btn-gigachat-connect" class="primaryBtn" type="button">Подключить</button>
+          <button id="btn-gigachat-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
           <a class="ghostLink" href="https://developers.sber.ru/studio/workspaces" target="_blank" rel="noopener noreferrer">Sber Studio ↗</a>
         </div>
       </div>
       <div class="cardActions" id="connected-gigachat" hidden>
-        <button id="btn-gigachat-logout" class="ghostBtn danger" type="button">Отключить</button>
+        <button id="btn-gigachat-logout" class="ghostBtn m3-layer danger" type="button">Отключить</button>
       </div>
     </div>
 
     <div class="prefsBox">
       <span class="microLabel">BEHAVIOR</span>
-      <label class="checkRow">
-        <input id="pref-autosend" type="checkbox" checked>
-        <span>Сразу отправлять поисковый запрос при открытии</span>
+      <label class="switchRow">
+        <span>Сразу отправлять поисковый запрос</span>
+        <span class="m3-switch">
+          <input id="pref-autosend" type="checkbox" checked>
+          <span class="m3-track"><span class="m3-handle"></span></span>
+        </span>
       </label>
-      <label class="checkRow">
-        <input id="pref-context" type="checkbox">
-        <span>Прикладывать топ результатов выдачи к вопросу</span>
+      <label class="switchRow">
+        <span>Прикладывать контекст страницы / выдачи</span>
+        <span class="m3-switch">
+          <input id="pref-context" type="checkbox">
+          <span class="m3-track"><span class="m3-handle"></span></span>
+        </span>
       </label>
     </div>
   </aside>
@@ -160,16 +173,16 @@
     </section>
   </main>
 
-  <button id="scrollDownBtn" type="button" title="К последнему сообщению" aria-label="Прокрутить вниз" hidden></button>
+  <button id="scrollDownBtn" class="m3-layer" type="button" title="К последнему сообщению" aria-label="Прокрутить вниз" hidden></button>
 
   <footer>
     <div id="contextChip" class="contextChip" hidden>
       <span class="chipDot"></span>
-      <span id="contextChipText">Контекст выдачи подключён</span>
+      <span id="contextChipText">Контекст страницы подключён</span>
     </div>
     <div id="composer">
-      <textarea rows="1" maxlength="32000" placeholder="Задать уточняющий вопрос…" aria-label="Задать уточняющий вопрос" disabled></textarea>
-      <button id="send" type="button" disabled aria-label="Отправить"></button>
+      <textarea rows="1" maxlength="32000" placeholder="Спроси что угодно…" aria-label="Задать вопрос" disabled></textarea>
+      <button id="send" class="m3-layer" type="button" disabled aria-label="Отправить"></button>
     </div>
     <div id="usageBar">
       <span id="usageProvider">ChatGPT</span>

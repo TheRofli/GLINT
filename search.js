@@ -1,17 +1,23 @@
 (() => {
   'use strict';
+  if (window.__velaContentLoaded) return;
+  window.__velaContentLoaded = true;
+
   const google = /(^|\.)google\./.test(location.hostname);
+  const yandex = /(^|\.)(ya|yandex)\./.test(location.hostname);
+  const isSearchPage = () => (google || yandex) && /^\/search(?:\/|$)/.test(location.pathname);
+
   const DEFAULT_WIDTH = 460;
   const MIN_WIDTH = 360;
-  const MAX_WIDTH = 900;
+  const MAX_WIDTH = 920;
 
   function query() {
-    if (!/^\/search(?:\/|$)/.test(location.pathname)) return '';
+    if (!isSearchPage()) return '';
     return new URL(location.href).searchParams.get(google ? 'q' : 'text')?.trim() || '';
   }
 
   function clampWidth(w) {
-    const maxAllowed = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - 260));
+    const maxAllowed = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, window.innerWidth - 240));
     const n = Number(w);
     if (!Number.isFinite(n)) return Math.min(DEFAULT_WIDTH, maxAllowed);
     return Math.round(Math.max(MIN_WIDTH, Math.min(maxAllowed, n)));
@@ -26,7 +32,7 @@
     return matchMedia('(prefers-color-scheme: dark)').matches;
   }
 
-  // Extract concise organic search snippets (read-only) for optional AI context.
+  // Extract concise organic search snippets (read-only) for search pages.
   function extractResults() {
     const out = [];
     const seen = new Set();
@@ -53,7 +59,29 @@
     return out;
   }
 
-  // Launcher button inside closed Shadow DOM (OMP x Yandex pill)
+  // Extract clean page context for non-search websites (e.g. fab.com, docs, articles).
+  function extractPageContext() {
+    const selection = (window.getSelection?.()?.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+    const source = document.querySelector('main, article, [role="main"]') || document.body;
+    let excerpt = '';
+    if (source) {
+      excerpt = (source.innerText || source.textContent || '')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+        .slice(0, 3500);
+    }
+    return {
+      mode: 'page',
+      title: (document.title || '').trim().slice(0, 180),
+      url: location.href,
+      domain: location.hostname.replace(/^www\./, ''),
+      selection,
+      excerpt,
+    };
+  }
+
+  // M3 Expressive Extended-FAB launcher (shown only on Google/Yandex search pages).
   const launcher = document.createElement('span');
   const shadow = launcher.attachShadow({ mode: 'closed' });
   const css = document.createElement('style');
@@ -74,69 +102,89 @@
       right: 18px !important;
       bottom: 22px !important;
       z-index: 2147483645 !important;
-      filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.25));
+      filter: drop-shadow(0 6px 18px rgba(45, 22, 92, 0.28));
     }
     button {
       all: unset;
+      position: relative;
+      overflow: hidden;
       display: inline-flex;
       box-sizing: border-box;
       align-items: center;
-      height: 32px;
-      padding: 0 12px 0 9px;
-      gap: 6px;
+      height: 34px;
+      padding: 0 13px 0 10px;
+      gap: 7px;
       white-space: nowrap;
       cursor: pointer;
-      font: 650 13px/1 "Segoe UI", system-ui, sans-serif;
-      letter-spacing: -0.015em;
-      color: #2c1442;
-      background: linear-gradient(135deg, #f3ecff 0%, #ffe8f4 100%);
-      border: 1px solid rgba(143, 92, 255, 0.45);
-      border-radius: 999px;
-      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6) inset;
-      transition: transform 0.12s, border-color 0.14s, box-shadow 0.14s, background 0.14s;
+      font: 600 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      letter-spacing: -0.01em;
+      color: #2b1d52;
+      background: #efe8ff;
+      border: 1px solid rgba(124, 92, 246, 0.34);
+      border-radius: 14px;
+      transition:
+        border-radius 0.38s linear(0, .02, .07, .15, .25 7.8%, .65 15.5%, .81, .93, 1.015, 1.07 29.9%, 1.09, 1.092 38.3%, 1.015 55.9%, .99 66.2%, 1),
+        background-color 0.16s ease,
+        border-color 0.16s ease,
+        box-shadow 0.2s ease,
+        color 0.16s ease;
     }
+    button::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background: currentColor;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+    }
+    button:hover::after { opacity: 0.08; }
+    button:active { border-radius: 8px; }
+    button:active::after { opacity: 0.12; }
     button:hover {
-      border-color: #d42d86;
-      box-shadow: 0 0 0 3px rgba(212, 45, 134, 0.14);
+      border-radius: 999px;
+      border-color: #8b5cf6;
+      box-shadow: 0 2px 10px rgba(139, 92, 246, 0.22);
     }
     button[aria-expanded="true"] {
+      border-radius: 999px;
       color: #fff;
-      background: linear-gradient(135deg, #6b38f5 0%, #d42d86 100%);
+      background: linear-gradient(135deg, #5b6bff 0%, #8b5cf6 52%, #e048b8 100%);
       border-color: transparent;
-      box-shadow: 0 0 0 3px rgba(212, 45, 134, 0.2);
+      box-shadow: 0 3px 14px rgba(139, 92, 246, 0.34);
     }
     :host([dark]) button {
-      color: #f5f5fa;
-      background: linear-gradient(135deg, rgba(24, 18, 40, 0.96) 0%, rgba(36, 14, 30, 0.96) 100%);
-      border-color: rgba(240, 82, 165, 0.5);
-      box-shadow: 0 0 12px rgba(143, 92, 255, 0.16);
+      color: #e9ddff;
+      background: #231d36;
+      border-color: rgba(183, 148, 246, 0.36);
     }
     :host([dark]) button:hover {
-      border-color: #f052a5;
-      box-shadow: 0 0 0 3px rgba(240, 82, 165, 0.2), 0 0 16px rgba(143, 92, 255, 0.24);
+      border-color: #b794f6;
+      box-shadow: 0 2px 14px rgba(139, 92, 246, 0.28);
     }
     :host([dark]) button[aria-expanded="true"] {
       color: #fff;
-      background: linear-gradient(135deg, #8f5cff 0%, #f052a5 100%);
+      background: linear-gradient(135deg, #5b6bff 0%, #8b5cf6 52%, #e048b8 100%);
       border-color: transparent;
     }
-    button:focus-visible { outline: 2px solid #6ae0f0; outline-offset: 2px; }
+    button:focus-visible { outline: 2px solid #b794f6; outline-offset: 2px; }
     .dot {
       width: 5px;
       height: 5px;
-      border-radius: 1px;
-      background: #6ae0f0;
+      border-radius: 999px;
+      background: #67e8f9;
       display: none;
     }
     :host([has-chat]) .dot { display: inline-block; }
   `;
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = 'Открыть / свернуть Search AI (Alt+G)';
+  button.title = 'Открыть / свернуть Vela (Alt+G)';
   button.setAttribute('aria-expanded', 'false');
   const chatDot = document.createElement('span');
   chatDot.className = 'dot';
-  button.append(searchIcon('pixelSpark', 15), document.createTextNode('Search AI'), chatDot);
+  button.append(searchIcon('velaMark', 16), document.createTextNode('Vela'), chatDot);
   shadow.append(css, button);
 
   let current = null;
@@ -147,7 +195,6 @@
     if (res && res.panelWidth) savedWidth = clampWidth(res.panelWidth);
   }).catch(() => {});
 
-  // Insert as a separate sibling next to search tabs; never nest inside a link.
   function findNeighbour() {
     const ai = /^(режим ии|ai mode|алиса(?: ai| аи)?|alice ai|нейро)$/i;
     const standard = /^(все|всё|all|поиск|search|картинки|images|видео|video|videos)$/i;
@@ -192,7 +239,7 @@
     current.host.style.setProperty('--panel-w', w + 'px');
     current.host.classList.toggle('open', open);
     current.pageStyle.textContent = open
-      ? `@media(min-width:1040px){ html:root{width:calc(100% - ${w}px)!important;margin-left:0!important;margin-right:auto!important;transition:width .18s ease} }`
+      ? `@media(min-width:1040px){ html:root{width:calc(100% - ${w}px)!important;margin-left:0!important;margin-right:auto!important;transition:width .22s cubic-bezier(.05,.7,.1,1)} }`
       : '';
     button.setAttribute('aria-expanded', String(open));
     launcher.toggleAttribute('has-chat', true);
@@ -203,6 +250,10 @@
 
   function place() {
     if (!document.body) return;
+    if (!isSearchPage()) {
+      launcher.remove();
+      return;
+    }
     const q = query();
     if (q !== previousQuery) {
       previousQuery = q;
@@ -236,7 +287,15 @@
     if (!current) return;
     current.open = true;
     applyLayout(current.width, true);
-    try { current.port?.postMessage({ type: 'shown', dark: isDark() }); } catch {}
+    try {
+      current.port?.postMessage({
+        type: 'shown',
+        dark: isDark(),
+        mode: current.mode,
+        results: current.mode === 'search' ? extractResults() : undefined,
+        pageContext: current.mode === 'page' ? extractPageContext() : undefined,
+      });
+    } catch {}
   }
 
   function dismiss() {
@@ -252,19 +311,18 @@
   }
 
   function show() {
-    const term = query();
-    if (!term) return;
     if (current) {
       showExisting();
       return;
     }
-
+    const term = query();
+    const mode = term ? 'search' : 'page';
     const key = crypto.randomUUID();
     const width = clampWidth(savedWidth);
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
-    frame.title = 'Search AI рядом с поиском';
+    frame.title = 'Vela — AI-панель';
     frame.allow = 'clipboard-write';
     frame.referrerPolicy = 'no-referrer';
 
@@ -283,28 +341,19 @@
         z-index: 2147483646 !important;
         inset: 0 0 0 auto !important;
         width: min(100vw, var(--panel-w)) !important;
-        background: ${isDark() ? '#08080c' : '#faf9fc'} !important;
+        background: ${isDark() ? '#0e0d14' : '#faf8ff'} !important;
         box-shadow: -8px 0 32px rgba(0, 0, 0, 0.34) !important;
         transform: translateX(100%) !important;
-        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;
+        transition: transform 0.28s cubic-bezier(0.05, 0.7, 0.1, 1) !important;
         pointer-events: none !important;
       }
       :host(.open) {
         transform: translateX(0) !important;
         pointer-events: auto !important;
       }
-      :host(.resizing) {
-        transition: none !important;
-      }
-      :host(.resizing) iframe {
-        pointer-events: none !important;
-      }
-      iframe {
-        display: block;
-        width: 100%;
-        height: 100%;
-        border: 0;
-      }
+      :host(.resizing) { transition: none !important; }
+      :host(.resizing) iframe { pointer-events: none !important; }
+      iframe { display: block; width: 100%; height: 100%; border: 0; }
       .resize-handle {
         position: absolute;
         inset: 0 auto 0 -4px;
@@ -319,11 +368,11 @@
         inset: 0 3px;
         width: 2px;
         background: transparent;
-        transition: background 0.14s;
+        transition: background 0.15s ease;
       }
       .resize-handle:hover::after,
       :host(.resizing) .resize-handle::after {
-        background: linear-gradient(180deg, #8f5cff, #f052a5, #6ae0f0);
+        background: linear-gradient(180deg, #5b6bff, #8b5cf6, #e048b8);
       }
       @media (max-width: 700px) {
         :host { width: 100vw !important; }
@@ -331,16 +380,12 @@
       }
     `;
 
-    // Draggable left-edge resize
     handle.addEventListener('pointerdown', e => {
       if (!e.isTrusted || e.button !== 0) return;
       e.preventDefault();
       handle.setPointerCapture(e.pointerId);
       host.classList.add('resizing');
-      const onMove = ev => {
-        const nextW = clampWidth(window.innerWidth - ev.clientX);
-        applyLayout(nextW, true);
-      };
+      const onMove = ev => applyLayout(clampWidth(window.innerWidth - ev.clientX), true);
       const onUp = () => {
         handle.removeEventListener('pointermove', onMove);
         handle.removeEventListener('pointerup', onUp);
@@ -359,24 +404,30 @@
     root.append(panelStyle, handle);
     document.head.append(pageStyle);
     document.body.append(host);
-    current = { host, key, term, pageStyle, port: null, open: true, width };
+    current = { host, key, term, mode, pageStyle, port: null, open: true, width };
 
-    // Trigger slide-in transition on next frame
     requestAnimationFrame(() => applyLayout(width, true));
     frame.src = chrome.runtime.getURL('panel.html') + '#' + key;
     root.append(frame);
   }
 
   function togglePanel() {
-    if (!query()) return;
     if (!current) show();
     else if (current.open) hidePanel();
     else showExisting();
   }
 
-  // Authorize only the iframe created by this trusted click/shortcut.
+  // Receive toggle commands from toolbar click or global Alt+G shortcut.
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (sender.id === chrome.runtime.id && msg?.type === 'vela-toggle') {
+      togglePanel();
+    }
+  });
+
+  // Authorize only the iframe created by this session.
   chrome.runtime.onConnect.addListener(port => {
     const sender = port.sender;
+    const validSearch = current?.mode !== 'search' || current.term === query();
     if (
       !current ||
       current.port ||
@@ -384,7 +435,7 @@
       sender?.id !== chrome.runtime.id ||
       sender.frameId === 0 ||
       sender.url?.split('#')[0] !== chrome.runtime.getURL('panel.html') ||
-      current.term !== query()
+      !validSearch
     ) {
       return port.disconnect();
     }
@@ -401,7 +452,11 @@
         chrome.storage.local.set({ panelWidth: savedWidth }).catch(() => {});
         port.postMessage({ type: 'widthChanged', wide: savedWidth > 560 });
       } else if (msg.type === 'getContext') {
-        port.postMessage({ type: 'context', results: extractResults() });
+        if (current.mode === 'search') {
+          port.postMessage({ type: 'context', mode: 'search', results: extractResults() });
+        } else {
+          port.postMessage({ type: 'context', mode: 'page', pageContext: extractPageContext() });
+        }
       }
     });
     port.onDisconnect.addListener(() => {
@@ -410,10 +465,12 @@
     });
     port.postMessage({
       type: 'init',
+      mode: current.mode,
       term: current.term,
       dark: isDark(),
       engine: google ? 'google' : 'yandex',
-      results: extractResults(),
+      results: current.mode === 'search' ? extractResults() : [],
+      pageContext: current.mode === 'page' ? extractPageContext() : null,
       wide: current.width > 560,
     });
   });
@@ -425,6 +482,7 @@
     togglePanel();
   });
 
+  // Fallback hotkey in case browser command isn't bound yet.
   document.addEventListener('keydown', e => {
     if (!e.isTrusted || e.defaultPrevented) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') {
@@ -437,20 +495,21 @@
 
   window.addEventListener('pagehide', dismiss);
 
-  let timer = 0;
-  function refresh() {
-    if (timer) return;
-    timer = setTimeout(() => {
-      timer = 0;
-      place();
-      if (current && current.open) applyLayout(current.width, true);
-    }, 320);
+  if (isSearchPage()) {
+    let timer = 0;
+    function refresh() {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = 0;
+        place();
+        if (current && current.open) applyLayout(current.width, true);
+      }, 320);
+    }
+    new MutationObserver(refresh).observe(document.documentElement, { childList: true, subtree: true });
+    window.addEventListener('popstate', refresh);
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('resize', refresh);
+    window.navigation?.addEventListener('navigatesuccess', refresh);
+    place();
   }
-
-  new MutationObserver(refresh).observe(document.documentElement, { childList: true, subtree: true });
-  window.addEventListener('popstate', refresh);
-  window.addEventListener('pageshow', refresh);
-  window.addEventListener('resize', refresh);
-  window.navigation?.addEventListener('navigatesuccess', refresh);
-  place();
 })();

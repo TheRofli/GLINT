@@ -64,7 +64,7 @@ DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTP
 ACCOUNT = DIRECTORY / 'account.bin'
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
-NET.headers['User-Agent'] = 'SearchAIPanel/1.0'
+NET.headers['User-Agent'] = 'VelaPanel/1.0'
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_PAYLOAD = 2_000_000
 MAX_SYSTEM_CHARS = 12_000
@@ -335,7 +335,7 @@ def authorize_openai(vault):
             ok = isinstance(result, tuple)
             msg = 'Вход выполнен.' if ok else 'Вход не завершён.'
             body = (
-                '<!doctype html><meta charset="utf-8"><title>Поиск с AI</title>'
+                '<!doctype html><meta charset="utf-8"><title>Vela</title>'
                 '<style>body{background:#08080c;color:#f5f5fa;font-family:"Segoe UI",sans-serif;'
                 'display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}'
                 '.card{border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:28px 32px;'
@@ -371,7 +371,7 @@ def authorize_openai(vault):
             scope='openid profile email offline_access resource.invoke ' + SCOPE,
         )
         if not client:
-            args['agent_name_hint'] = 'Поиск с AI'
+            args['agent_name_hint'] = 'Vela'
         os.startfile(AUTH + '/api/accounts/authorize?' + urlencode(args))
         deadline = time.monotonic() + 300
         while not server.result and time.monotonic() < deadline:

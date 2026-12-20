@@ -25,6 +25,12 @@ const QUICK_CHIPS = [
   ['Проще', 'Объясни это максимально простым языком, как новичку.'],
   ['Плюсы и минусы', 'Сравни основные плюсы, минусы и подводные камни.'],
 ];
+const PAGE_STARTERS = [
+  ['Кратко о странице', 'Кратко расскажи, о чём эта страница и что на ней главного.'],
+  ['Главные тезисы', 'Выпиши 5 главных тезисов или возможностей с этой страницы.'],
+  ['Перевести выделенное', 'Переведи на русский и кратко поясни выделенный фрагмент.'],
+  ['Найти аналоги', 'Посоветуй 4–5 лучших альтернатив или аналогов тому, что на странице.'],
+];
 
 const modelEl = $('#model');
 const effortEl = $('#effort');
@@ -41,17 +47,20 @@ const contextBtn = $('#contextBtn');
 const contextCountEl = $('#contextCount');
 const contextChipEl = $('#contextChip');
 const contextChipTextEl = $('#contextChipText');
+const backBtn = $('#backBtn');
 
 let source = null;
 let wire = null;
 let busy = ''; // '', 'status', 'login', 'connect', 'models', 'logout', 'ask'
 let initialized = false;
 let pending = '';
+let panelMode = 'search'; // 'search' | 'page'
 let searchTerm = '';
 let searchEngine = 'yandex';
 let pageResults = [];
+let pageContext = null;
 let systemDark = true;
-let themeMode = 'dark'; // 'auto' | 'dark' | 'light'
+let themeMode = 'dark';
 let autoSend = true;
 let useContext = false;
 let isWide = false;
@@ -64,6 +73,7 @@ let providersState = {
   gigachat: { connected: false, hint: '', connection: '', models: [], scope: 'GIGACHAT_API_PERS', insecure_tls: false },
 };
 let history = [];
+let chatArchive = []; // Stack of previous chats in this tab so Back restores them
 let draft = null;
 let renderTimer = 0;
 let lastTools = null;
@@ -79,16 +89,17 @@ function el(tag, cls, text) {
   return n;
 }
 
-// Hydrate static icons
-$('#brandIcon').append(searchIcon('pixelSpark', 16));
+// Hydrate static M3 icons
+$('#backBtn').append(searchIcon('back', 16));
+$('#drawerBackIcon').append(searchIcon('back', 15));
+$('#brandIcon').append(searchIcon('velaMark', 17));
 $('#providersIcon').append(searchIcon('plug', 16));
 $('#contextIcon').append(searchIcon('context', 16));
 $('#widthBtn').append(searchIcon('expand', 15));
 $('#newChatBtn').append(searchIcon('clear', 16));
 $('#closeBtn').append(searchIcon('collapse', 16));
 $('#refreshModelsBtn').append(searchIcon('refresh', 14));
-$('#drawerCloseBtn').append(searchIcon('close', 15));
-$('#scrollDownBtn').append(searchIcon('down', 16));
+$('#scrollDownBtn').append(searchIcon('down', 18));
 $$('.providerTab').forEach(tab => {
   tab.querySelector('.tabIcon').append(providerIcon(tab.dataset.provider, 13));
 });
@@ -109,6 +120,14 @@ function formatTelemetry(usage, elapsedMs) {
   return parts.join(' · ');
 }
 
+function updateBackButton() {
+  const drawerOpen = !drawerEl.hidden;
+  const canGoBackChat = !drawerOpen && chatArchive.length > 0;
+  backBtn.hidden = !(drawerOpen || canGoBackChat);
+  backBtn.title = drawerOpen ? 'Назад к чату (Esc)' : `К предыдущему чату (${chatArchive.length})`;
+  backBtn.setAttribute('aria-label', backBtn.title);
+}
+
 function applyTheme() {
   const dark = themeMode === 'auto' ? systemDark : themeMode === 'dark';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -119,29 +138,60 @@ function applyTheme() {
 }
 
 function applyContextUi() {
-  const count = pageResults.length;
-  contextBtn.setAttribute('aria-pressed', String(useContext));
-  contextBtn.title = useContext
-    ? `Контекст выдачи вкл (${count} рез.)`
-    : 'Учитывать результаты со страницы (выкл)';
-  contextCountEl.hidden = !(useContext && count > 0);
-  contextCountEl.textContent = String(count);
-  contextChipEl.hidden = !(useContext && count > 0);
-  contextChipTextEl.textContent = `Контекст ${searchEngine === 'google' ? 'Google' : 'Яндекс'}: топ-${count} результатов`;
+  if (panelMode === 'page') {
+    const hasPage = !!(pageContext && (pageContext.excerpt || pageContext.selection || pageContext.title));
+    const sel = !!(pageContext && pageContext.selection);
+    contextBtn.setAttribute('aria-pressed', String(useContext));
+    contextBtn.title = useContext
+      ? `Контекст страницы вкл (${pageContext?.domain || 'сайт'})`
+      : 'Учитывать контекст страницы (выкл)';
+    contextCountEl.hidden = !(useContext && sel);
+    contextCountEl.textContent = sel ? '✓' : '';
+    contextChipEl.hidden = !(useContext && hasPage);
+    contextChipTextEl.textContent = sel
+      ? `Выделение + страница: ${pageContext.domain || pageContext.title}`
+      : `Страница: ${pageContext?.domain || pageContext?.title || 'активная вкладка'}`;
+  } else {
+    const count = pageResults.length;
+    contextBtn.setAttribute('aria-pressed', String(useContext));
+    contextBtn.title = useContext
+      ? `Контекст выдачи вкл (${count} рез.)`
+      : 'Учитывать результаты со страницы (выкл)';
+    contextCountEl.hidden = !(useContext && count > 0);
+    contextCountEl.textContent = String(count);
+    contextChipEl.hidden = !(useContext && count > 0);
+    contextChipTextEl.textContent = `Контекст ${searchEngine === 'google' ? 'Google' : 'Яндекс'}: топ-${count} результатов`;
+  }
   $('#pref-context').checked = useContext;
 }
 
 function buildSystemPrompt() {
-  if (!useContext || !pageResults.length) return '';
-  const lines = [
-    `Пользователь ищет в ${searchEngine === 'google' ? 'Google' : 'Яндексе'}: «${searchTerm}».`,
-    'Ниже — фрагменты верхних результатов со страницы выдачи. Опирайся на них при необходимости и ссылайся на домены, если используешь факт:',
-  ];
-  pageResults.forEach((r, i) => {
-    const src = r.domain ? ` (${r.domain})` : '';
-    lines.push(`${i + 1}. ${r.title}${src}${r.snippet ? ' — ' + r.snippet : ''}`);
-  });
-  return lines.join('\n');
+  if (!useContext) return '';
+  if (panelMode === 'page' && pageContext) {
+    const lines = [
+      `Пользователь открыл страницу «${pageContext.title || 'без названия'}» (${pageContext.url || ''}).`,
+    ];
+    if (pageContext.selection) {
+      lines.push('Выделенный пользователем фрагмент:', pageContext.selection);
+    }
+    if (pageContext.excerpt) {
+      lines.push('Фрагмент содержимого страницы:', pageContext.excerpt);
+    }
+    lines.push('Отвечай точно и по делу на русском языке, опираясь на контекст страницы, если он релевантен.');
+    return lines.join('\n\n');
+  }
+  if (pageResults.length) {
+    const lines = [
+      `Пользователь ищет в ${searchEngine === 'google' ? 'Google' : 'Яндексе'}: «${searchTerm}».`,
+      'Ниже — фрагменты верхних результатов со страницы выдачи. Опирайся на них при необходимости и ссылайся на домены:',
+    ];
+    pageResults.forEach((r, i) => {
+      const src = r.domain ? ` (${r.domain})` : '';
+      lines.push(`${i + 1}. ${r.title}${src}${r.snippet ? ' — ' + r.snippet : ''}`);
+    });
+    return lines.join('\n');
+  }
+  return '';
 }
 
 function getCurrentProviderState() {
@@ -153,8 +203,7 @@ function anyConnected() {
 }
 
 function updateProviderUi() {
-  const connectedAny = anyConnected();
-  $('#providerDot').hidden = !connectedAny;
+  $('#providerDot').hidden = !anyConnected();
 
   $$('.providerTab').forEach(tab => {
     const p = tab.dataset.provider;
@@ -166,7 +215,6 @@ function updateProviderUi() {
       : `Нажми, чтобы подключить ${PROVIDER_META[p].label}`;
   });
 
-  // Update drawer cards
   for (const p of PROVIDERS) {
     const st = providersState[p] || {};
     const pill = $(`#state-${p}`);
@@ -196,7 +244,6 @@ function updateProviderUi() {
     }
   }
 
-  // Footer provider info
   const meta = PROVIDER_META[activeProvider] || PROVIDER_META.openai;
   $('#usageProvider').textContent = meta.label;
   $('#usageLink').href = meta.usageUrl;
@@ -246,6 +293,7 @@ function fillEffortForSelectedModel() {
 function toggleDrawer(open) {
   drawerEl.hidden = !open;
   $('#providersBtn').setAttribute('aria-expanded', String(open));
+  updateBackButton();
 }
 
 function setStatus(text = '') {
@@ -268,13 +316,16 @@ function syncControls() {
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
 
   inputEl.disabled = !canSend;
+  inputEl.placeholder = panelMode === 'page'
+    ? `Спроси о ${pageContext?.domain || 'странице'} или что угодно…`
+    : 'Задать уточняющий вопрос…';
   sendBtn.disabled = !generating && !(canSend && inputEl.value.trim());
 
   const title = generating ? 'Остановить' : 'Отправить';
   if (sendBtn.title !== title) {
     sendBtn.title = title;
     sendBtn.setAttribute('aria-label', title);
-    sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'send', generating ? 13 : 16));
+    sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'send', generating ? 14 : 17));
   }
 
   modelEl.disabled = !!busy || !st.connected || !(st.models && st.models.length);
@@ -301,26 +352,52 @@ function notice(title, text, actions = []) {
   const wrap = $('#problemActions');
   wrap.replaceChildren();
   actions.forEach(([label, fn, icon, primary]) => {
-    makeBtn(wrap, label, primary ? 'primaryBtn' : 'ghostBtn', fn, icon);
+    makeBtn(wrap, label, primary ? 'primaryBtn m3-layer' : 'ghostBtn m3-layer', fn, icon);
   });
   syncControls();
   scrollBottom();
 }
 
 function showWelcomeCard() {
-  const existing = threadEl.querySelector('.welcomeCard');
-  if (existing) return;
+  if (threadEl.querySelector('.welcomeCard')) return;
   const card = el('div', 'welcomeCard');
   card.append(
-    el('span', 'microLabel', 'WELCOME · MULTI-PROVIDER'),
-    el('h3', '', 'Подключи провайдера для поиска'),
+    el('span', 'microLabel', 'WELCOME · VELA'),
+    el('h3', '', 'Подключи провайдера'),
     el('p', '', 'Выбери OpenAI ChatGPT (OAuth без ключа), Anthropic Claude или Сбер GigaChat. Ключи шифруются локально через Windows DPAPI.')
   );
   const btns = el('div', 'welcomeBtns');
-  makeBtn(btns, 'ChatGPT ↗', 'primaryBtn', () => run('login', { provider: 'openai' }), 'openai');
-  makeBtn(btns, 'Claude', 'ghostBtn', () => toggleDrawer(true), 'anthropic');
-  makeBtn(btns, 'GigaChat', 'ghostBtn', () => toggleDrawer(true), 'gigachat');
+  makeBtn(btns, 'ChatGPT ↗', 'primaryBtn m3-layer', () => run('login', { provider: 'openai' }), 'openai');
+  makeBtn(btns, 'Claude', 'ghostBtn m3-layer', () => toggleDrawer(true), 'anthropic');
+  makeBtn(btns, 'GigaChat', 'ghostBtn m3-layer', () => toggleDrawer(true), 'gigachat');
   card.append(btns);
+  threadEl.append(card);
+}
+
+function showPageStarterCard() {
+  if (threadEl.children.length || !pageContext) return;
+  const card = el('div', 'welcomeCard');
+  card.append(
+    el('span', 'microLabel', 'PAGE MODE · ' + (pageContext.domain || 'TAB').toUpperCase()),
+    el('h3', '', pageContext.title || pageContext.domain || 'Активная страница'),
+    el('p', '', pageContext.selection
+      ? 'Обнаружен выделенный текст — можешь сразу спросить о нём или о всей странице.'
+      : 'Включи контекст страницы в шапке или нажми быстрое действие ниже.')
+  );
+  const chips = el('div', 'quickChips');
+  for (const [label, prompt] of PAGE_STARTERS) {
+    if (label === 'Перевести выделенное' && !pageContext.selection) continue;
+    makeBtn(chips, label, 'quickChip m3-layer', () => {
+      if (busy || pending) return;
+      if (!useContext) {
+        useContext = true;
+        applyContextUi();
+      }
+      inputEl.value = prompt;
+      submit();
+    });
+  }
+  card.append(chips);
   threadEl.append(card);
 }
 
@@ -337,11 +414,9 @@ function addUserBubble(text, turnIndex) {
     inputEl.value = text;
     resizeInput();
     inputEl.focus();
-    // If editing the last completed user turn, trim it cleanly so resending replaces it
     if (turnIndex === history.length - 2) {
       history.splice(-2);
       wrap.remove();
-      // Remove following meta/thinking/answer/tools
       while (threadEl.lastElementChild && !threadEl.lastElementChild.classList.contains('questionWrap')) {
         threadEl.lastElementChild.remove();
       }
@@ -353,6 +428,51 @@ function addUserBubble(text, turnIndex) {
   threadEl.append(wrap);
   lastUserPrompt = text;
   return wrap;
+}
+
+function renderSavedHistory(items) {
+  threadEl.replaceChildren();
+  lastTools = lastChips = lastRetryBtn = null;
+  for (let i = 0; i < items.length; i += 2) {
+    const u = items[i];
+    const a = items[i + 1];
+    if (u) addUserBubble(u.content, i);
+    if (a) {
+      const ans = el('div', 'answer');
+      renderMarkdown(ans, a.content, { streaming: false, makeCopyIcon: n => searchIcon(n, 12) });
+      threadEl.append(ans);
+    }
+  }
+  scrollBottom();
+}
+
+function archiveCurrentChat() {
+  if (!history.length) return;
+  chatArchive.push({ history: [...history], lastUserPrompt });
+  if (chatArchive.length > 10) chatArchive.shift();
+  updateBackButton();
+}
+
+function goBack() {
+  if (!drawerEl.hidden) {
+    toggleDrawer(false);
+    return;
+  }
+  if (busy === 'ask') {
+    stop();
+    return;
+  }
+  if (chatArchive.length > 0) {
+    const prev = chatArchive.pop();
+    history = prev.history || [];
+    pending = '';
+    lastUserPrompt = prev.lastUserPrompt || '';
+    problemEl.hidden = true;
+    renderSavedHistory(history);
+    updateBackButton();
+    syncControls();
+    inputEl.focus();
+  }
 }
 
 function scheduleMarkdownRender() {
@@ -422,7 +542,7 @@ function finishDraft(complete, usage, elapsedMs) {
 
   clearLastChips();
   const tools = el('div', 'replyTools');
-  makeBtn(tools, 'Копировать', '', async b => {
+  makeBtn(tools, 'Копировать', 'm3-layer', async b => {
     try {
       await navigator.clipboard.writeText(d.text);
       b.replaceChildren(searchIcon('tick', 13), document.createTextNode('Скопировано'));
@@ -433,7 +553,7 @@ function finishDraft(complete, usage, elapsedMs) {
   }, 'copy');
 
   if (complete) {
-    lastRetryBtn = makeBtn(tools, 'Ещё раз', '', () => {
+    lastRetryBtn = makeBtn(tools, 'Ещё раз', 'm3-layer', () => {
       const st = getCurrentProviderState();
       if (!st.connected || busy || pending || history.length < 2) return;
       pending = history[history.length - 2].content;
@@ -454,7 +574,7 @@ function finishDraft(complete, usage, elapsedMs) {
   if (complete) {
     const chips = el('div', 'quickChips');
     for (const [label, prompt] of QUICK_CHIPS) {
-      makeBtn(chips, label, 'quickChip', () => {
+      makeBtn(chips, label, 'quickChip m3-layer', () => {
         if (busy || pending) return;
         inputEl.value = prompt;
         submit();
@@ -517,6 +637,7 @@ function submit() {
   if (busy === 'ask') return stop();
   const st = getCurrentProviderState();
   if (!st.connected || busy || pending || !inputEl.value.trim()) return;
+  removeWelcomeCard();
   pending = inputEl.value.trim();
   inputEl.value = '';
   resizeInput();
@@ -526,12 +647,15 @@ function submit() {
 
 function newChat() {
   if (busy === 'ask') stop();
+  archiveCurrentChat();
   history = [];
   pending = '';
   lastTools = lastChips = lastRetryBtn = null;
   threadEl.replaceChildren();
   problemEl.hidden = true;
   if (!anyConnected()) showWelcomeCard();
+  else if (panelMode === 'page') showPageStarterCard();
+  updateBackButton();
   syncControls();
   inputEl.focus();
 }
@@ -629,7 +753,6 @@ async function onProvidersReady(msg, op) {
   updateProviderUi();
   fillModelsAndEffort();
 
-  // Clear password inputs after successful connect
   if (op === 'connect') {
     if (msg.provider === 'anthropic') $('#input-anthropic-key').value = '';
     if (msg.provider === 'gigachat') $('#input-gigachat-key').value = '';
@@ -651,10 +774,16 @@ async function onProvidersReady(msg, op) {
     return;
   }
 
+  if (panelMode === 'page' && !pending && !history.length) {
+    showPageStarterCard();
+    syncControls();
+    inputEl.focus();
+    return;
+  }
+
   if (op === 'status' && pending && !history.length) {
-    if (autoSend) {
-      ask();
-    } else {
+    if (autoSend) ask();
+    else {
       notice('Всё готово', 'Проверь модель и нажми «Отправить» или отредактируй вопрос.', [
         ['Отправить вопрос', ask, 'send', true],
       ]);
@@ -789,18 +918,24 @@ async function loadPrefs() {
 }
 
 async function init(msg) {
-  if (initialized || msg.type !== 'init' || !msg.term) return;
+  if (initialized || msg.type !== 'init') return;
   initialized = true;
-  searchTerm = msg.term;
+  panelMode = msg.mode || (msg.term ? 'search' : 'page');
+  searchTerm = msg.term || '';
   searchEngine = msg.engine || 'yandex';
   systemDark = !!msg.dark;
   isWide = !!msg.wide;
   pageResults = Array.isArray(msg.results) ? msg.results : [];
+  pageContext = msg.pageContext || null;
   $('#widthBtn').replaceChildren(searchIcon(isWide ? 'shrink' : 'expand', 15));
 
   await loadPrefs();
-  pending = msg.term;
-  addUserBubble(msg.term, 0);
+  if (panelMode === 'search' && searchTerm) {
+    pending = searchTerm;
+    addUserBubble(searchTerm, 0);
+  }
+  applyContextUi();
+  updateBackButton();
   run('status', { provider: activeProvider });
 }
 
@@ -814,10 +949,14 @@ async function connectToHost() {
     if (msg.type === 'init') init(msg);
     else if (msg.type === 'shown') {
       systemDark = !!msg.dark;
+      if (Array.isArray(msg.results)) pageResults = msg.results;
+      if (msg.pageContext) pageContext = msg.pageContext;
       applyTheme();
+      applyContextUi();
       try { source?.postMessage({ type: 'getContext' }); } catch {}
-    } else if (msg.type === 'context' && Array.isArray(msg.results)) {
-      pageResults = msg.results;
+    } else if (msg.type === 'context') {
+      if (Array.isArray(msg.results)) pageResults = msg.results;
+      if (msg.pageContext) pageContext = msg.pageContext;
       applyContextUi();
     } else if (msg.type === 'widthChanged') {
       isWide = !!msg.wide;
@@ -849,9 +988,10 @@ effortEl.addEventListener('change', () => {
   chrome.storage.local.set({ effortByModel }).catch(() => {});
 });
 
+backBtn.addEventListener('click', goBack);
+$('#drawerBackBtn').addEventListener('click', () => toggleDrawer(false));
 $('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: activeProvider }));
 $('#providersBtn').addEventListener('click', () => toggleDrawer(drawerEl.hidden));
-$('#drawerCloseBtn').addEventListener('click', () => toggleDrawer(false));
 
 $('#btn-openai-login').addEventListener('click', () => run('login', { provider: 'openai' }));
 $('#btn-openai-logout').addEventListener('click', () => {
@@ -950,4 +1090,4 @@ document.addEventListener('keydown', e => {
 
 window.addEventListener('pagehide', disconnect);
 applyTheme();
-connectToHost().catch(() => setStatus('Обнови страницу поиска и открой панель заново.'));
+connectToHost().catch(() => setStatus('Обнови страницу и открой панель заново.'));

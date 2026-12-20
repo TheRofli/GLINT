@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Поиск с AI",
+  "name": "Vela",
   "version": "1.0.0",
-  "description": "Боковая панель ChatGPT, Claude и GigaChat для поиска Google и Яндекса в Яндекс Браузере.",
+  "description": "Боковая AI-панель (ChatGPT, Claude, GigaChat) для любого сайта и поиска в Яндекс Браузере.",
   "background": {
     "service_worker": "worker.js"
   },
@@ -10,6 +10,23 @@
     "16": "icon16.png",
     "48": "icon48.png",
     "128": "icon128.png"
+  },
+  "action": {
+    "default_title": "Vela — открыть панель (Alt+G)",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+G",
+        "mac": "Alt+G"
+      },
+      "description": "Открыть или свернуть боковую панель Vela"
+    }
   },
   "content_scripts": [
     {
@@ -46,19 +63,8 @@
         "panel.html"
       ],
       "matches": [
-        "https://*.google.com/*",
-        "https://*.google.ru/*",
-        "https://www.google.kz/*",
-        "https://www.google.by/*",
-        "https://www.google.de/*",
-        "https://www.google.co.uk/*",
-        "https://*.ya.ru/*",
-        "https://*.yandex.ru/*",
-        "https://*.yandex.com/*",
-        "https://yandex.by/*",
-        "https://yandex.kz/*",
-        "https://yandex.uz/*",
-        "https://yandex.com.tr/*"
+        "https://*/*",
+        "http://*/*"
       ]
     }
   ],
@@ -67,6 +73,8 @@
   },
   "permissions": [
     "nativeMessaging",
-    "storage"
+    "storage",
+    "activeTab",
+    "scripting"
   ]
 }
