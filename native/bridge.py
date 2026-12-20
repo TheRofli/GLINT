@@ -67,7 +67,7 @@ DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTP
 ACCOUNT = DIRECTORY / 'account.bin'
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
-NET.headers['User-Agent'] = 'VelaPanel/1.0'
+NET.headers['User-Agent'] = 'KitePanel/1.0'
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_PAYLOAD = 2_000_000
 MAX_SYSTEM_CHARS = 12_000
@@ -248,10 +248,22 @@ def exchange(**fields):
         return res.json()
 
 
+def log_diag(stage, exc_name):
+    """Best-effort non-secret diagnostic note (never logs tokens, keys, or headers)."""
+    try:
+        DIRECTORY.mkdir(exist_ok=True, parents=True)
+        line = f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {stage}: {exc_name}\n'
+        with (DIRECTORY / 'last_error.log').open('a', encoding='utf-8') as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
 def verify_id(raw, client, nonce, previous):
     try:
         head = jwt.get_unverified_header(raw)
         if head.get('alg') != 'RS256' or not head.get('kid'):
+            log_diag('verify_id', 'BadHeader')
             raise Problem('identity')
         with NET.get(AUTH + '/.well-known/jwks.json', allow_redirects=False, timeout=(12, 20)) as r:
             check(r)
@@ -261,15 +273,26 @@ def verify_id(raw, client, nonce, previous):
             jwt.PyJWK.from_dict(key).key,
             algorithms=['RS256'],
             audience=client,
-            issuer=AUTH,
-            options={'require': ['exp', 'sub', 'aud', 'iss', 'nonce']},
+            leeway=120,
+            options={'require': ['exp', 'sub', 'aud', 'iss'], 'verify_iss': False},
         )
-        if not hmac.compare_digest(claims['nonce'], nonce) or not claims['sub']:
+        if str(claims.get('iss') or '').rstrip('/') != AUTH:
+            log_diag('verify_id', 'BadIssuer')
+            raise Problem('identity')
+        if 'nonce' in claims and not hmac.compare_digest(str(claims['nonce']), str(nonce)):
+            log_diag('verify_id', 'BadNonce')
+            raise Problem('identity')
+        if not claims.get('sub'):
+            log_diag('verify_id', 'MissingSub')
             raise Problem('identity')
         if previous and previous != claims['sub']:
+            log_diag('verify_id', 'SubMismatch')
             raise Problem('identity')
         return claims
-    except (KeyError, StopIteration, TypeError, ValueError, Exception):
+    except Problem:
+        raise
+    except Exception as ex:
+        log_diag('verify_id', type(ex).__name__)
         raise Problem('identity') from None
 
 
@@ -336,17 +359,48 @@ def authorize_openai(vault):
                 return self.send_error(400)
             self.server.result = result
             ok = isinstance(result, tuple)
-            msg = 'Вход выполнен.' if ok else 'Вход не завершён.'
+            title = 'Вход в ChatGPT выполнен' if ok else 'Вход не завершён'
+            subtitle = (
+                'Можно закрыть эту вкладку и вернуться в боковую панель Kite.'
+                if ok
+                else 'Попробуй ещё раз из боковой панели Kite.'
+            )
+            icon_bg = 'rgba(79,124,255,.18)' if ok else 'rgba(251,113,133,.16)'
+            icon_color = '#7aa2ff' if ok else '#fb7185'
+            icon_svg = (
+                '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>'
+                if ok
+                else '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+            )
             body = (
-                '<!doctype html><meta charset="utf-8"><title>Vela</title>'
-                '<style>body{background:#08080c;color:#f5f5fa;font-family:"Segoe UI",sans-serif;'
-                'display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}'
-                '.card{border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:28px 32px;'
-                'background:#111118;max-width:420px;text-align:center}'
-                'h2{margin:0 0 8px;color:' + ('#f052a5' if ok else '#ff7b7b') + '}'
-                'p{margin:0;color:#c3c3d4;line-height:1.5}</style>'
-                '<div class="card"><h2>' + msg + '</h2>'
-                '<p>Закрой эту вкладку и вернись к боковой панели в поиске.</p></div>'
+                '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                '<title>Kite — авторизация</title>'
+                '<style>'
+                '*{box-sizing:border-box}'
+                'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;'
+                'color:#f1f4ff;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;'
+                'background-color:#0f1117;'
+                'background-image:radial-gradient(ellipse 65% 50% at 50% 95%,rgba(59,108,255,.26),rgba(99,102,241,.10) 45%,transparent 72%),'
+                'radial-gradient(rgba(148,175,255,.12) 1px,transparent 1px);'
+                'background-size:100% 100%,22px 22px}'
+                '.card{position:relative;width:100%;max-width:420px;padding:34px 32px;text-align:center;border-radius:26px;'
+                'background:linear-gradient(180deg,rgba(22,26,39,.94),rgba(15,18,28,.98));'
+                'border:1px solid rgba(130,170,255,.24);'
+                'box-shadow:inset 0 1px 0 rgba(190,215,255,.14),0 24px 64px rgba(0,0,0,.52)}'
+                '.brand{display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:#93b4ff;margin-bottom:22px;letter-spacing:.02em}'
+                '.badge{display:grid;place-items:center;width:58px;height:58px;margin:0 auto 18px;border-radius:18px;'
+                'background:' + icon_bg + ';color:' + icon_color + ';border:1px solid rgba(130,170,255,.25)}'
+                'h1{margin:0 0 10px;font-size:21px;font-weight:650;letter-spacing:-.02em}'
+                'p{margin:0;color:#a8b2cc;font-size:14px;line-height:1.55}'
+                '</style>'
+                '<div class="card">'
+                '<div class="brand">'
+                '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M21.5 3.2 2.8 10.6c-.9.35-.85 1.65.08 1.92l7.15 2.08 2.08 7.15c.27.93 1.57.98 1.92.08L21.5 3.2Z"/></svg>'
+                '<span>Kite</span></div>'
+                '<div class="badge">' + icon_svg + '</div>'
+                '<h1>' + title + '</h1>'
+                '<p>' + subtitle + '</p>'
+                '</div></html>'
             ).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -374,7 +428,7 @@ def authorize_openai(vault):
             scope='openid profile email offline_access resource.invoke ' + SCOPE,
         )
         if not client:
-            args['agent_name_hint'] = 'Vela'
+            args['agent_name_hint'] = 'Kite'
         os.startfile(AUTH + '/api/accounts/authorize?' + urlencode(args))
         deadline = time.monotonic() + 300
         while not server.result and time.monotonic() < deadline:

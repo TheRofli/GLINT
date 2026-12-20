@@ -150,7 +150,7 @@ function setSendIcon(mode) {
   const generating = mode === 'stop';
   sendBtn.title = generating ? 'Остановить' : 'Отправить';
   sendBtn.setAttribute('aria-label', sendBtn.title);
-  sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'chevronRight', generating ? 13 : 19));
+  sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'kiteMark', generating ? 13 : 17));
 }
 setSendIcon('send');
 
@@ -924,7 +924,10 @@ async function onProvidersReady(msg, op) {
     closePopovers();
     setView('chat');
   }
-  if (op === 'login' && currentView === 'settings') setView('chat');
+  if (op === 'login') {
+    closePopovers();
+    setView('chat');
+  }
   if (op === 'models' && !modelPopover.hidden && !mpConfigPage.hidden) openConfigSheet(configProvider);
 
   if (!anyConnected()) {
@@ -948,16 +951,18 @@ function run(op, data = {}) {
   busy = op;
   problemEl.hidden = true;
   syncControls();
-  const labels = {
-    status: 'Проверяю подключения…',
-    login: 'Заверши вход в браузере…',
-    connect: 'Проверяю ключ…',
-    models: 'Обновляю модели…',
-    logout: 'Отключаю…',
-    ask: 'Думаю…',
-  };
-  setStatus(labels[op] || 'Загрузка…');
-  scrollBottom();
+  // Silent startup on 'status' — no annoying loading banner when opening the panel!
+  if (op !== 'status') {
+    const labels = {
+      login: 'Заверши вход в браузере…',
+      connect: 'Проверяю ключ…',
+      models: 'Обновляю модели…',
+      logout: 'Отключаю…',
+      ask: 'Думаю…',
+    };
+    setStatus(labels[op] || 'Загрузка…');
+    if (op === 'ask') scrollBottom();
+  }
 
   try {
     const packet = { op, ...data };

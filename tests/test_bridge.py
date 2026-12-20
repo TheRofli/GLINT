@@ -84,6 +84,20 @@ class VaultAndHelpersTests(unittest.TestCase):
         self.assertEqual(bridge.gemini_levels('gemini-3.8-flash'), ['low', 'medium', 'high'])
         self.assertEqual(bridge.gemini_levels('gemini-2.0-flash-lite'), [])
 
+    def test_verify_id_uses_clock_skew_leeway_and_relaxed_issuer(self):
+        fake_jwt = mock.MagicMock()
+        fake_jwt.get_unverified_header.return_value = {'alg': 'RS256', 'kid': 'k1'}
+        fake_jwt.PyJWK.from_dict.return_value = mock.Mock(key='pub')
+        fake_jwt.decode.return_value = {'sub': 'u1', 'iss': 'https://auth.openai.com/', 'aud': 'cli', 'exp': 9999999999, 'nonce': 'n1'}
+        fake_resp = mock.MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {'keys': [{'kid': 'k1', 'kty': 'RSA'}]}
+        fake_resp.__enter__.return_value = fake_resp
+        with mock.patch.object(bridge, 'jwt', fake_jwt), mock.patch.object(bridge.NET, 'get', return_value=fake_resp):
+            claims = bridge.verify_id('tok', 'cli', 'n1', None)
+        self.assertEqual(claims['sub'], 'u1')
+        self.assertEqual(fake_jwt.decode.call_args.kwargs['leeway'], 120)
+
 
 class RequestBodyTests(unittest.TestCase):
     def test_openai_anthropic_gigachat_bodies(self):

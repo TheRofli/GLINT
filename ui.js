@@ -12,22 +12,18 @@ function makeSvg(size, viewBox = '0 0 24 24') {
 }
 
 function searchIcon(name, size = 18) {
-  // Calm floating lavender-violet ring mark matching the transparent toolbar icon
-  if (name === 'velaMark' || name === 'pixelSpark') {
+  // Sculpted Paper-Dart / Send-Arrow mark matching the transparent Kite icon
+  if (name === 'kiteMark' || name === 'sendDart' || name === 'velaMark' || name === 'pixelSpark') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
-    const ring = document.createElementNS(ns, 'circle');
-    ring.setAttribute('cx', '12');
-    ring.setAttribute('cy', '12');
-    ring.setAttribute('r', '8.2');
-    ring.setAttribute('fill', 'none');
-    ring.setAttribute('stroke', 'currentColor');
-    ring.setAttribute('stroke-width', '2.1');
-    const dot = document.createElementNS(ns, 'circle');
-    dot.setAttribute('cx', '15');
-    dot.setAttribute('cy', '8.8');
-    dot.setAttribute('r', '1.45');
-    dot.setAttribute('fill', 'currentColor');
-    svg.append(ring, dot);
+    const dart = document.createElementNS(ns, 'path');
+    dart.setAttribute('d', 'M21.5 3.1 2.7 10.6c-.85.34-.8 1.56.08 1.82l7.12 2.08 2.08 7.12c.26.88 1.48.93 1.82.08L21.5 3.1Z');
+    dart.setAttribute('fill', 'currentColor');
+    const fold = document.createElementNS(ns, 'path');
+    fold.setAttribute('d', 'M10.1 14.3 21.1 3.5');
+    fold.setAttribute('stroke', 'rgba(15,17,23,0.32)');
+    fold.setAttribute('stroke-width', '1.35');
+    fold.setAttribute('stroke-linecap', 'round');
+    svg.append(dart, fold);
     return svg;
   }
 

@@ -118,9 +118,9 @@
       cursor: pointer;
       font: 550 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
       letter-spacing: -0.01em;
-      color: #2b2340;
-      background: rgba(167, 139, 250, 0.12);
-      border: 1px solid rgba(132, 104, 246, 0.28);
+      color: #162140;
+      background: rgba(79, 124, 255, 0.12);
+      border: 1px solid rgba(79, 124, 255, 0.30);
       border-radius: 999px;
       transition:
         background-color 0.16s ease,
@@ -128,32 +128,32 @@
         color 0.16s ease;
     }
     button:hover {
-      background: rgba(132, 104, 246, 0.2);
-      border-color: rgba(132, 104, 246, 0.5);
+      background: rgba(79, 124, 255, 0.20);
+      border-color: rgba(79, 124, 255, 0.52);
     }
     button:active { opacity: 0.85; }
     button[aria-expanded="true"] {
       color: #fff;
-      background: #8468f6;
+      background: linear-gradient(135deg, #4f7cff 0%, #7c6bff 100%);
       border-color: transparent;
     }
     :host([dark]) button {
-      color: #e8e6f2;
-      background: rgba(167, 139, 250, 0.12);
-      border-color: rgba(167, 139, 250, 0.3);
+      color: #e8efff;
+      background: rgba(20, 25, 40, 0.88);
+      border-color: rgba(130, 170, 255, 0.32);
     }
     :host([dark]) button:hover {
-      background: rgba(167, 139, 250, 0.22);
-      border-color: rgba(167, 139, 250, 0.55);
+      background: rgba(34, 42, 68, 0.94);
+      border-color: rgba(130, 170, 255, 0.58);
     }
     :host([dark]) button[aria-expanded="true"] {
       color: #fff;
-      background: #8468f6;
+      background: linear-gradient(135deg, #4f7cff 0%, #7c6bff 100%);
       border-color: transparent;
     }
-    svg { color: #a78bfa; flex: none; }
+    svg { color: #7aa2ff; flex: none; }
     button[aria-expanded="true"] svg { color: #fff; }
-    button:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+    button:focus-visible { outline: 2px solid #7aa2ff; outline-offset: 2px; }
     .dot {
       width: 5px;
       height: 5px;
@@ -165,11 +165,11 @@
   `;
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = 'Открыть / свернуть Vela (Alt+G)';
+  button.title = 'Открыть / свернуть Kite (Alt+G)';
   button.setAttribute('aria-expanded', 'false');
   const chatDot = document.createElement('span');
   chatDot.className = 'dot';
-  button.append(searchIcon('velaMark', 16), document.createTextNode('Vela'), chatDot);
+  button.append(searchIcon('kiteMark', 15), document.createTextNode('Kite'), chatDot);
   shadow.append(css, button);
 
   let current = null;
@@ -307,7 +307,7 @@
     const host = document.createElement('div');
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
-    frame.title = 'Vela — AI-панель';
+    frame.title = 'Kite — AI-панель';
     frame.allow = 'clipboard-write; microphone';
     frame.referrerPolicy = 'no-referrer';
 
@@ -326,8 +326,8 @@
         z-index: 2147483646 !important;
         inset: 0 0 0 auto !important;
         width: min(100vw, var(--panel-w)) !important;
-        background: ${isDark() ? '#25252b' : '#ffffff'} !important;
-        box-shadow: -4px 0 24px rgba(0, 0, 0, 0.28) !important;
+        background: ${isDark() ? '#0f1117' : '#fbfbfe'} !important;
+        box-shadow: -6px 0 28px rgba(0, 0, 0, 0.36) !important;
         transform: translateX(100%) !important;
         will-change: transform !important;
         transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1) !important;
@@ -358,7 +358,7 @@
       }
       .resize-handle:hover::after,
       :host(.resizing) .resize-handle::after {
-        background: rgba(167, 139, 250, 0.65);
+        background: rgba(96, 165, 250, 0.65);
       }
       @media (max-width: 700px) {
         :host { width: 100vw !important; }
