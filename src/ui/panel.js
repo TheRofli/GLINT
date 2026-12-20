@@ -131,6 +131,14 @@ let mediaRecorder = null;
 let mediaStream = null;
 let audioChunks = [];
 let recording = false;
+let voicePreparing = false;
+let pcmCtx = null;
+let pcmSource = null;
+let pcmNode = null;
+let pcmGain = null;
+let pcmChunks = [];
+let pcmSampleRate = 48000;
+let stopTailTimer = 0;
 let winDictateTimer = 0;
 let attachedImages = []; // max 4: { id, mime, data, dataUrl }
 let attachedFiles = [];  // max 3: { id, name, mime, data, text, sizeLabel }
@@ -1929,6 +1937,7 @@ async function runAgentLoop() {
   let lastActionUrl = '';
   let dupCount = 0;
   let escalateNext = false;
+  let activeAgentTabId = null;
   const openedTabIdsInRun = [];
   let finalAnswer = '';
 
@@ -1936,7 +1945,9 @@ async function runAgentLoop() {
     for (let step = 0; step < 12; step++) {
       if (agentAborted) break;
       setStatus(true, '');
-      const snap = await sendRuntimeAsync({ type: 'glint-agent-snapshot', goal });
+      const snapReq = { type: 'glint-agent-snapshot', goal };
+      if (Number.isInteger(activeAgentTabId)) snapReq.tabId = activeAgentTabId;
+      const snap = await sendRuntimeAsync(snapReq);
       if (!snap.ok) {
         finalAnswer = snap.error || 'Не удалось прочитать страницу.';
         break;
@@ -2054,6 +2065,7 @@ async function runAgentLoop() {
       if (execRes?.ok) {
         if (plan.action === 'open_tabs' && Array.isArray(execRes.tabIds) && execRes.tabIds.length) {
           openedTabIdsInRun.push(...execRes.tabIds);
+          if (!plan.background) activeAgentTabId = execRes.tabIds[0];
           adoptTabsForCurrentChat(execRes.tabIds);
         }
         markAgentStepRow(stepRow, actionVerb, actionDetail, 'done');
@@ -2500,23 +2512,119 @@ async function blobToWav16kBase64(blob) {
 
 function stopWinDictateVisual() {
   if (winDictateTimer) { clearTimeout(winDictateTimer); winDictateTimer = 0; }
-  voiceBtn.classList.remove('recording');
+  voiceBtn.classList.remove('recording', 'preparing');
   voiceBtn.setAttribute('aria-pressed', 'false');
   voiceBtn.replaceChildren(searchIcon('mic', 17));
 }
 
-function stopVoice(forceStopTracks = false) {
+function teardownPcmCapture() {
+  try { pcmSource?.disconnect(); } catch {}
+  try { pcmNode?.disconnect(); } catch {}
+  try { pcmGain?.disconnect(); } catch {}
+  const ctx = pcmCtx;
+  pcmSource = null;
+  pcmNode = null;
+  pcmGain = null;
+  pcmCtx = null;
+  if (ctx) ctx.close().catch(() => {});
+}
+
+async function resampleAndPadWav16k(chunks, srcSampleRate) {
+  let totalLen = 0;
+  for (const c of chunks) totalLen += c.length;
+  if (!totalLen) return '';
+  const merged = new Float32Array(totalLen);
+  let off = 0;
+  for (const c of chunks) { merged.set(c, off); off += c.length; }
+  const sr = Number(srcSampleRate) > 0 ? Number(srcSampleRate) : 16000;
+  const targetLen = Math.max(1, Math.round((merged.length / sr) * 16000));
+  const resampled = new Float32Array(targetLen);
+  if (sr === 16000 || targetLen === merged.length) {
+    resampled.set(merged.subarray(0, targetLen));
+  } else {
+    const ratio = (merged.length - 1) / Math.max(1, targetLen - 1);
+    for (let i = 0; i < targetLen; i++) {
+      const idx = i * ratio;
+      const lo = Math.floor(idx);
+      const hi = Math.min(merged.length - 1, lo + 1);
+      const frac = idx - lo;
+      resampled[i] = merged[lo] + (merged[hi] - merged[lo]) * frac;
+    }
+  }
+  const pad = 2560; // 160 ms silence padding at 16 kHz so RNN-T keeps first/last words
+  const padded = new Float32Array(pad + resampled.length + pad);
+  padded.set(resampled, pad);
+  const wavBlob = encodeWav16k(padded);
+  return await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onloadend = () => {
+      const dataUrl = String(r.result || '');
+      resolve(dataUrl.includes(',') ? dataUrl.split(',')[1] : '');
+    };
+    r.onerror = () => reject(new Error('wav'));
+    r.readAsDataURL(wavBlob);
+  });
+}
+
+function finalizeVoiceStop() {
+  if (stopTailTimer) { clearTimeout(stopTailTimer); stopTailTimer = 0; }
   recording = false;
+  voicePreparing = false;
   stopWinDictateVisual();
   inputEl.hidden = false;
   composerWave.hidden = true;
+  if (pcmNode) {
+    const chunks = pcmChunks;
+    const sr = pcmSampleRate;
+    pcmChunks = [];
+    teardownPcmCapture();
+    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+    if (chunks.length) {
+      resampleAndPadWav16k(chunks, sr)
+        .then(b64 => { if (b64) run('transcribe', { provider: 'gigaam', audio_b64: b64, mime: 'audio/wav' }); })
+        .catch(() => fail('voice_unavailable'));
+    }
+    return;
+  }
   try { recognition?.stop(); } catch {}
   const recorderActive = !!(mediaRecorder && mediaRecorder.state !== 'inactive');
   try { if (recorderActive) mediaRecorder.stop(); } catch {}
-  if (mediaStream && (forceStopTracks || !recorderActive)) {
+  if (mediaStream && !recorderActive) {
     mediaStream.getTracks().forEach(t => t.stop());
     mediaStream = null;
   }
+}
+
+function stopVoice(forceStopTracks = false) {
+  if (stopTailTimer) { clearTimeout(stopTailTimer); stopTailTimer = 0; }
+  voicePreparing = false;
+  if (forceStopTracks) {
+    recording = false;
+    stopWinDictateVisual();
+    inputEl.hidden = false;
+    composerWave.hidden = true;
+    pcmChunks = [];
+    teardownPcmCapture();
+    try { recognition?.stop(); } catch {}
+    if (mediaRecorder) {
+      mediaRecorder.onstop = null;
+      try { if (mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch {}
+      mediaRecorder = null;
+    }
+    audioChunks = [];
+    if (mediaStream) {
+      mediaStream.getTracks().forEach(t => t.stop());
+      mediaStream = null;
+    }
+    return;
+  }
+  if (!recording && !pcmNode && !(mediaRecorder && mediaRecorder.state !== 'inactive')) {
+    stopWinDictateVisual();
+    return;
+  }
+  voiceBtn.classList.remove('recording');
+  voiceBtn.classList.add('preparing');
+  stopTailTimer = setTimeout(finalizeVoiceStop, 180);
 }
 
 function startWindowsDictation() {
@@ -2536,17 +2644,67 @@ function startWindowsDictation() {
 }
 
 async function startVoiceViaProvider(provider) {
+  if (voicePreparing || recording || busy) return;
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
     return startWindowsDictation();
   }
+  voicePreparing = true;
+  voiceBtn.classList.add('preparing');
+  let stream = null;
   try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
   } catch {
-    notice('Нет доступа к микрофону', 'Разреши микрофон в браузере или используй диктовку Windows (Win+H).', [
-      ['Win+H', startWindowsDictation, 'mic', true],
-    ]);
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      voicePreparing = false;
+      voiceBtn.classList.remove('preparing');
+      notice('Нет доступа к микрофону', 'Разреши микрофон в браузере или используй диктовку Windows (Win+H).', [
+        ['Win+H', startWindowsDictation, 'mic', true],
+      ]);
+      return;
+    }
+  }
+  if (!voicePreparing) {
+    stream.getTracks().forEach(t => t.stop());
+    voiceBtn.classList.remove('preparing');
     return;
   }
+  mediaStream = stream;
+  voicePreparing = false;
+  voiceBtn.classList.remove('preparing');
+
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (provider === 'gigaam' && AudioCtx) {
+    try {
+      pcmChunks = [];
+      pcmCtx = new AudioCtx();
+      pcmSampleRate = pcmCtx.sampleRate || 48000;
+      pcmSource = pcmCtx.createMediaStreamSource(mediaStream);
+      pcmNode = pcmCtx.createScriptProcessor(4096, 1, 1);
+      pcmGain = pcmCtx.createGain();
+      pcmGain.gain.value = 0;
+      pcmNode.onaudioprocess = e => {
+        if (!recording) return;
+        const ch = e.inputBuffer.getChannelData(0);
+        if (ch && ch.length) pcmChunks.push(new Float32Array(ch));
+      };
+      pcmSource.connect(pcmNode);
+      pcmNode.connect(pcmGain);
+      pcmGain.connect(pcmCtx.destination);
+      if (pcmCtx.state === 'suspended') pcmCtx.resume().catch(() => {});
+      recording = true;
+      voiceBtn.classList.add('recording');
+      voiceBtn.setAttribute('aria-pressed', 'true');
+      voiceBtn.replaceChildren(searchIcon('waveform', 17));
+      return;
+    } catch {
+      teardownPcmCapture();
+    }
+  }
+
   audioChunks = [];
   const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
   mediaRecorder = new MediaRecorder(mediaStream, { mimeType: mime });
@@ -2578,10 +2736,12 @@ async function startVoiceViaProvider(provider) {
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
   voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  mediaRecorder.start(250);
+  mediaRecorder.start();
 }
 
 function toggleVoice() {
+  if (stopTailTimer) return;
+  if (voicePreparing) return stopVoice(true);
   if (recording) return stopVoice();
   if (busy) return;
   const vp = resolveVoiceProvider();

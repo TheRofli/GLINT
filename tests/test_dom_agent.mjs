@@ -376,4 +376,37 @@ function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, sc
   assert.ok(bgIdx === -1 || pillIdx < bgIdx, 'Modal city pill must rank ahead of background page controls');
 }
 
-console.log('PASS: all 9 DOM agent tests passed');
+// 10) Highlight scrolls tall sections to top margin (~docTop - 104) and centers short sections
+{
+  const makeScrollSandbox = (sectionTop, listHeight) => {
+    const h2 = makeEl('h2', { text: 'Что умеет', rect: { left: 40, top: sectionTop, width: 320, height: 32 } });
+    const list = makeEl('ul', { text: 'Пункт 1', rect: { left: 40, top: sectionTop + 40, width: 520, height: listHeight } });
+    h2.nextElementSibling = list;
+    const ctx = makeSandbox({ url: 'https://github.com/TheRofli/GLINT', nodes: [] });
+    ctx.window.innerHeight = 800;
+    ctx.window.scrollY = 200;
+    const scrolls = [];
+    ctx.window.scrollTo = opts => scrolls.push(opts);
+    const origQS = ctx.document.querySelector;
+    ctx.document.querySelector = sel => (sel === '[data-glint-id="7"]' ? h2 : origQS(sel));
+    let usedScrollIntoView = false;
+    h2.scrollIntoView = () => { usedScrollIntoView = true; };
+    vm.runInContext(execPageActionSrc, ctx);
+    const res = ctx.execPageActionFn({ action: 'highlight', id: 7, label: 'Что умеет', showHighlight: false });
+    return { res, scrolls, usedScrollIntoView };
+  };
+
+  // Tall section: height = 40 + 580 = 620 > 800 * 0.72 (576) -> align top near docTop - 104 = (200 + 900) - 104 = 996
+  const tall = makeScrollSandbox(900, 580);
+  assert.equal(tall.res.ok, true);
+  assert.equal(tall.usedScrollIntoView, false, 'Highlight should use section-aware window.scrollTo instead of scrollIntoView');
+  assert.equal(tall.scrolls.length, 1);
+  assert.equal(tall.scrolls[0].top, 996, `Expected tall section scroll top 996, got ${tall.scrolls[0].top}`);
+
+  // Short section: height = 40 + 160 = 200 <= 576 -> center vertically: docTop=1100, (800-200)/2=300 -> 800
+  const short = makeScrollSandbox(900, 160);
+  assert.equal(short.res.ok, true);
+  assert.equal(short.scrolls[0].top, 800, `Expected short section centered scroll top 800, got ${short.scrolls[0].top}`);
+}
+
+console.log('PASS: all 10 DOM agent tests passed');

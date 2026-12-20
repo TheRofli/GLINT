@@ -451,6 +451,7 @@ main, .subview {
   width: 240px;
   height: 13px;
   flex: none;
+  will-change: transform;
   animation: waveSlide 1.05s linear infinite;
 }
 
@@ -1010,12 +1011,22 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
   transition: border-radius 0.28s var(--m3-spring), background-color 0.14s var(--m3-quick), color 0.14s var(--m3-quick);
 }
 .circleBtn:hover:not(:disabled) { color: var(--md-on-surface); background: var(--md-surface-highest); }
+.circleBtn.preparing {
+  color: var(--md-primary);
+  background: var(--md-surface-highest);
+  border-radius: 14px;
+  animation: prepPulse 0.9s ease-in-out infinite;
+}
 .circleBtn.recording {
   color: var(--md-secondary-cyan);
   background: var(--md-primary-container);
   border-radius: 14px;
   box-shadow: 0 0 0 1.5px rgba(127, 207, 255, 0.55), 0 0 18px rgba(127, 207, 255, 0.24);
-  animation: recGlow 1.6s var(--m3-ease-exp) infinite;
+  animation: recGlow 1.6s ease-in-out infinite;
+}
+@keyframes prepPulse {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
 }
 .circleBtn.transcribing {
   color: var(--md-primary);

@@ -693,9 +693,19 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message?.type === 'glint-agent-snapshot') {
     (async () => {
-      const tab = Number.isInteger(message.tabId)
+      let tab = Number.isInteger(message.tabId)
         ? await chrome.tabs.get(message.tabId).catch(() => null)
         : await getActiveBrowserTab();
+      if (
+        tab?.id && (
+          ((!tab.url || tab.url === 'about:blank') && /^https?:\/\//i.test(tab.pendingUrl || '')) ||
+          (tab.status === 'loading' && /^https?:\/\//i.test(tab.pendingUrl || tab.url || ''))
+        )
+      ) {
+        await waitForTabComplete(tab.id, 5000);
+        tab = await chrome.tabs.get(tab.id).catch(() => tab);
+        await new Promise(r => setTimeout(r, 200));
+      }
       if (!tab?.id || isRestrictedUrl(tab.url)) {
         return reply({ ok: false, error: 'Открой обычный сайт (http/https), чтобы агент мог работать со страницей.' });
       }
@@ -739,6 +749,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         if (createdTabIds.length > 0) {
           for (const port of standalonePorts) {
             try { port.postMessage({ type: 'agentOpenedTabs', tabIds: createdTabIds, sourceTabId: tab.id }); } catch {}
+          }
+          if (!act.background) {
+            await waitForTabComplete(createdTabIds[0], 5500);
+            await new Promise(r => setTimeout(r, 250));
           }
         }
         return reply({ ok: opened > 0, opened, urls: validUrls.slice(0, opened), tabIds: createdTabIds });
@@ -1292,10 +1306,24 @@ function execPageActionFn(act) {
       badge.style.top = bTop + 'px';
     };
     place();
+    let rafId = 0;
+    let rafFrames = 0;
+    const rafStart = Date.now();
+    const rafTrack = () => {
+      if (!host.isConnected) return;
+      place();
+      if (++rafFrames < 48 && Date.now() - rafStart < 750 && typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(rafTrack);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(rafTrack);
+    }
     setTimeout(place, 260);
     setTimeout(place, 520);
     const onScroll = () => place();
     const cleanup = () => {
+      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('pointerdown', cleanup, true);
       window.removeEventListener('keydown', onKey, true);
@@ -1431,15 +1459,28 @@ function execPageActionFn(act) {
   const target = findByGlintId(act.id);
   if (!target) return { ok: false, error: 'Элемент не найден на странице.' };
   const allowSpot = act?.showHighlight !== false;
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
   if (kind === 'highlight') {
     const multiNodes = Array.isArray(act.ids) && act.ids.length > 1
       ? act.ids.map(n => findByGlintId(n)).filter(Boolean)
       : [];
-    if (allowSpot) showSectionSpotlight(multiNodes.length > 1 ? multiNodes : target, act.label || 'Здесь', 9000);
+    const spotTarget = multiNodes.length > 1 ? multiNodes : target;
+    const secRect = getSectionRect(spotTarget);
+    const vh = window.innerHeight || 800;
+    const docTop = (window.scrollY || 0) + secRect.top;
+    const desiredTop = secRect.height <= vh * 0.72
+      ? Math.min(docTop - Math.round((vh - secRect.height) / 2), docTop - 96)
+      : docTop - 104;
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: Math.max(0, Math.round(desiredTop)), behavior: 'smooth' });
+    } else if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (allowSpot) showSectionSpotlight(spotTarget, act.label || 'Здесь', 9000);
     return { ok: true, text: (target.innerText || target.textContent || '').trim().slice(0, 80) };
   }
+
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
   if (kind === 'click') {
     const isRowTarget = target.tagName === 'TR' || String(target.getAttribute('role') || '').toLowerCase() === 'row';
