@@ -296,4 +296,39 @@ function makeSandbox({ url = 'https://example.com/', nodes = [], byAttr = {}, sc
   assert.equal(out.pageContext.video.captionUrl, 'https://www.youtube.com/api/timedtext?v=abc12345678&lang=ru');
 }
 
-console.log('PASS: all 7 DOM agent tests passed');
+// 8) Modal dialog (+200) and header city/region trigger (+90) priority
+{
+  const bgLinks = Array.from({ length: 60 }, (_, i) =>
+    makeEl('a', { href: `https://dns-shop.ru/item/${i}`, text: `Товар ${i}`, rect: { left: 20, top: 300 + i * 10, width: 120, height: 24 } })
+  );
+  const cityBtn = makeEl('button', {
+    text: 'Москва',
+    attrs: { class: 'city-select__text', 'aria-haspopup': 'true' },
+    rect: { left: 40, top: 12, width: 90, height: 28 },
+  });
+  cityBtn.className = 'city-select__text';
+  const modalInput = makeEl('input', {
+    attrs: { type: 'text', placeholder: 'Найти город' },
+    rect: { left: 300, top: 240, width: 280, height: 36 },
+  });
+  const modalDialog = makeEl('div', {
+    attrs: { role: 'dialog', 'aria-modal': 'true' },
+    rect: { left: 260, top: 160, width: 520, height: 380 },
+    text: 'Ваш город',
+  });
+  modalDialog.className = 'modal-dialog';
+  modalDialog.contains = n => n === modalInput;
+  const ctx = makeSandbox({ url: 'https://www.dns-shop.ru/shops/moscow/', nodes: [...bgLinks, cityBtn, modalInput] });
+  const origQSA = ctx.document.querySelectorAll;
+  ctx.document.querySelectorAll = sel => {
+    if (sel.includes('[role="dialog"]')) return [modalDialog];
+    return origQSA(sel);
+  };
+  ctx.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'fixed', zIndex: '1000', backgroundColor: 'rgb(255,255,255)' });
+  vm.runInContext(domSnapshotSrc, ctx);
+  const snap = ctx.domSnapshotFn('Поменяй регион на Череповец');
+  assert.ok(snap.elements.some(e => e.placeholder === 'Найти город'), 'Modal city input must be included');
+  assert.ok(snap.elements.some(e => e.tag === 'button' && e.text === 'Москва'), 'Header city trigger must be prioritized for region goals');
+}
+
+console.log('PASS: all 8 DOM agent tests passed');

@@ -100,6 +100,7 @@ let agentAborted = false;
 let perTabChat = false;
 let tabSessions = {};
 let prevTabChat = null;
+let agentOwnedTabs = new Set();
 let lastAskedUrl = '';
 let systemDark = true;
 let themeMode = 'dark';
@@ -1283,8 +1284,30 @@ function persistTabSessions() {
   chrome.storage.local.set({ tabSessions }).catch(() => {});
 }
 
+function adoptTabsForCurrentChat(tabIds) {
+  if (!Array.isArray(tabIds) || !tabIds.length) return;
+  for (const tid of tabIds) {
+    if (!Number.isInteger(tid)) continue;
+    agentOwnedTabs.add(tid);
+    if (perTabChat && (history.length || pending)) {
+      tabSessions[String(tid)] = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
+    }
+  }
+  if (perTabChat) persistTabSessions();
+}
+
 function switchTabChat(nextTabId) {
   if (!perTabChat || !Number.isInteger(nextTabId) || activeTabId === null || nextTabId === activeTabId || busy) return;
+  if (agentOwnedTabs.has(nextTabId)) {
+    agentOwnedTabs.delete(nextTabId);
+    if (history.length) {
+      tabSessions[String(nextTabId)] = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
+    }
+    activeTabId = nextTabId;
+    persistTabSessions();
+    updateRestorePrevBtn();
+    return;
+  }
   const prevKey = String(activeTabId);
   if (history.length) {
     const snap = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
@@ -1902,10 +1925,12 @@ async function runAgentLoop() {
   let lastActionSig = '';
   let lastActionUrl = '';
   let dupCount = 0;
+  let escalateNext = false;
+  const openedTabIdsInRun = [];
   let finalAnswer = '';
 
   try {
-    for (let step = 0; step < 8; step++) {
+    for (let step = 0; step < 12; step++) {
       if (agentAborted) break;
       setStatus(true, '');
       const snap = await sendRuntimeAsync({ type: 'glint-agent-snapshot', goal });
@@ -1924,6 +1949,8 @@ async function runAgentLoop() {
         model: model.id,
         effort,
         fast_agent: agentFast,
+        step_idx: step,
+        escalate: escalateNext,
         goal,
         page: {
           url: snap.url,
@@ -1952,6 +1979,7 @@ async function runAgentLoop() {
         };
       }
 
+      escalateNext = false;
       const resp = await callNativeOnce('agent_step', packet);
       const plan = resp?.plan || { action: 'done', done: true, answer: 'Готово.' };
 
@@ -1973,6 +2001,7 @@ async function runAgentLoop() {
           finalAnswer = plan.answer || 'Действие уже выполнено на этой странице — посмотри результаты выше.';
           break;
         }
+        escalateNext = true;
         stepsLog.push('ПОВТОР ЗАБЛОКИРОВАН: это действие уже выполнено на текущей странице. Не повторяй ввод — выбери и открой нужный результат из списка элементов или заверши ответ.');
         continue;
       }
@@ -2017,9 +2046,14 @@ async function runAgentLoop() {
         action: { ...plan, showHighlight: agentHighlight },
       });
       if (execRes?.ok) {
+        if (plan.action === 'open_tabs' && Array.isArray(execRes.tabIds) && execRes.tabIds.length) {
+          openedTabIdsInRun.push(...execRes.tabIds);
+          adoptTabsForCurrentChat(execRes.tabIds);
+        }
         markAgentStepRow(stepRow, actionVerb, actionDetail, 'done');
         stepsLog.push(`Выполнено: ${actionDesc}` + (execRes.text ? ` («${execRes.text}»)` : ''));
       } else {
+        escalateNext = true;
         markAgentStepRow(stepRow, 'Ошибка', execRes?.error || actionDetail || actionVerb, 'warn');
         stepsLog.push(`Ошибка при «${actionDesc}»: ${execRes?.error || 'unknown'}`);
       }
@@ -2037,6 +2071,12 @@ async function runAgentLoop() {
       busy = '';
       setStatus();
       finishDraft(true, null, Math.round(performance.now() - startedAt));
+      if (perTabChat && openedTabIdsInRun.length && history.length) {
+        for (const tid of openedTabIdsInRun) {
+          tabSessions[String(tid)] = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
+        }
+        persistTabSessions();
+      }
       syncControls();
       scrollBottom();
     } else {
@@ -2690,6 +2730,11 @@ async function connectToHost() {
       try { source?.postMessage({ type: 'getContext' }); } catch {}
     } else if (msg.type === 'context') {
       applyContextMsg(msg);
+    } else if (msg.type === 'agentOpenedTabs' && Array.isArray(msg.tabIds)) {
+      adoptTabsForCurrentChat(msg.tabIds);
+      const firstTid = msg.tabIds.find(x => Number.isInteger(x));
+      if (Number.isInteger(firstTid)) activeTabId = firstTid;
+      updateRestorePrevBtn();
     } else if (msg.type === 'runSearch' && msg.term) {
       setView('chat');
       attached = true;

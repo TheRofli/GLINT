@@ -696,18 +696,25 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         const validUrls = rawUrls.map(u => String(u || '').trim()).filter(u => /^https?:\/\/[^\s<>"]+$/i.test(u)).slice(0, 5);
         if (!validUrls.length) return reply({ ok: false, error: 'Нет валидных ссылок для открытия.' });
         let opened = 0;
+        const createdTabIds = [];
         for (let i = 0; i < validUrls.length; i++) {
           try {
-            await chrome.tabs.create({
+            const created = await chrome.tabs.create({
               url: validUrls[i],
               windowId: tab.windowId,
               index: tab.index + 1 + i,
               active: act.background ? false : i === 0,
             });
+            if (Number.isInteger(created?.id)) createdTabIds.push(created.id);
             opened++;
           } catch {}
         }
-        return reply({ ok: opened > 0, opened, urls: validUrls.slice(0, opened) });
+        if (createdTabIds.length > 0) {
+          for (const port of standalonePorts) {
+            try { port.postMessage({ type: 'agentOpenedTabs', tabIds: createdTabIds, sourceTabId: tab.id }); } catch {}
+          }
+        }
+        return reply({ ok: opened > 0, opened, urls: validUrls.slice(0, opened), tabIds: createdTabIds });
       }
 
       if (kind === 'navigate') {
@@ -743,8 +750,10 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       if (result?.ok) {
         if (kind === 'type' && act.submit) {
           await waitForPostActionSettle(tab.id, prevUrl, 4500, 1200);
+        } else if (kind === 'type' && !act.submit) {
+          await new Promise(r => setTimeout(r, 900));
         } else if (kind === 'click') {
-          await waitForPostActionSettle(tab.id, prevUrl, 2800, 900);
+          await waitForPostActionSettle(tab.id, prevUrl, 2800, 1100);
           if (result.href && /^https?:\/\//i.test(result.href) && result.href !== prevUrl) {
             const afterTab = await chrome.tabs.get(tab.id).catch(() => null);
             if (afterTab && afterTab.url === prevUrl) {
@@ -886,13 +895,27 @@ function domSnapshotFn(goal) {
   const vh = window.innerHeight || 800;
   const vw = window.innerWidth || 1280;
   const sy = window.scrollY || 0;
-  const selector = 'input, textarea, select, [role="searchbox"], [role="combobox"], [contenteditable="true"], a[href], button, [role="button"], [role="link"], [role="tab"], tr[role="row"], tr.zA, [data-thread-id], [role="listitem"], [role="option"], [role="menuitem"], [data-legacy-thread-id], summary, h1, h2, h3, h4';
+  const selector = 'input, textarea, select, [role="searchbox"], [role="combobox"], [contenteditable="true"], a[href], nav a, button, [role="button"], [role="link"], [role="tab"], [aria-haspopup], [aria-expanded], [class*="city" i], [class*="region" i], [class*="location" i], tr[role="row"], tr.zA, [data-thread-id], [role="listitem"], [role="option"], [role="menuitem"], [data-legacy-thread-id], summary, h1, h2, h3, h4';
   const inputItems = [];
   const headingItems = [];
   const otherItems = [];
   const seen = new Set();
   const PRICE_RE = /(\d[\d\s\xa0]{1,8}\s*(?:₽|руб\.?|AUD|\$|€))/i;
   const SORT_RE = /популярн|подешевл|дешевл|сортиров|сначала деш|sort by|price.*low/i;
+  const isRegionGoal = /регион|город|адрес|region|city|location/i.test(String(goal || ''));
+  const modalRoots = [...(document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open], [class*="modal" i], [class*="popup" i], [class*="dialog" i]') || [])]
+    .filter(m => {
+      if (!m || typeof m.getAttribute !== 'function' || !isVisible(m)) return false;
+      const cls = String(m.className || '');
+      const isModalLike = m.tagName === 'DIALOG' || m.getAttribute('role') === 'dialog' || m.getAttribute('aria-modal') === 'true' || /modal|popup|dialog/i.test(cls);
+      if (!isModalLike) return false;
+      const mr = m.getBoundingClientRect();
+      if (mr.width < 180 || mr.height < 100) return false;
+      const cs = getComputedStyle(m);
+      const zi = Number(cs.zIndex) || 0;
+      return cs.position === 'fixed' || cs.position === 'absolute' || zi >= 100 || m.getAttribute('role') === 'dialog' || m.getAttribute('aria-modal') === 'true' || m.tagName === 'DIALOG';
+    });
+  const isInsideModal = n => modalRoots.some(m => m === n || (typeof m.contains === 'function' && m.contains(n)));
 
   for (const node of document.querySelectorAll(selector)) {
     if (seen.has(node) || isSensitive(node) || !isVisible(node)) continue;
@@ -932,10 +955,17 @@ function domSnapshotFn(goal) {
     const inputType = rawTag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '';
     const isSearchBox = isInput && (inputType === 'search' || role === 'searchbox' || /поиск|найти|search|искать/i.test(text + ' ' + placeholder + ' ' + ariaLabel));
     const isSortControl = !isInput && SORT_RE.test(text + ' ' + ariaLabel);
+    const inModal = isInsideModal(node);
+    const isHeaderRegionTrigger = isRegionGoal && r.top < 140 && (
+      /city|region|location|город|регион/i.test(String(node.className || '') + ' ' + ariaLabel + ' ' + text) ||
+      Boolean(node.getAttribute('aria-haspopup'))
+    );
     const isInteractive = isInput || isRow || ['a', 'button', 'summary'].includes(rawTag) || ['button', 'link', 'tab', 'listitem', 'option', 'menuitem'].includes(role);
     const kwScore = matchScore(text + ' ' + placeholder + ' ' + ariaLabel + ' ' + href);
     const score =
       kwScore +
+      (inModal ? 200 : 0) +
+      (isHeaderRegionTrigger ? 90 : 0) +
       (isSearchBox ? 140 : 0) +
       (isSortControl ? 70 : 0) +
       (isRow && kwScore > 0 ? 80 : (isRow ? 20 : 0)) +

@@ -446,11 +446,13 @@ class Agent50Tests(unittest.TestCase):
             r.iter_content.return_value = [b'x' * 1024]
             r.__enter__.return_value = r
             return r
+        fake_sess = mock.MagicMock()
+        fake_sess.get.side_effect = fake_get
         with tempfile.TemporaryDirectory() as tmp:
             gdir = Path(tmp) / 'gigaam'
             with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
                  mock.patch.object(bridge, 'GIGAAM_V4_FILES', (('config.json', 1024), ('vocab.txt', 1024))), \
-                 mock.patch.object(bridge.NET, 'get', side_effect=fake_get), \
+                 mock.patch.object(bridge.requests, 'Session', return_value=fake_sess), \
                  mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
                 bridge._download_gigaam_v4_files()
             self.assertEqual((gdir / 'config.json').stat().st_size, 1024)
@@ -486,6 +488,41 @@ class Agent50Tests(unittest.TestCase):
         sys_p = call.call_args.args[3]
         self.assertIn('ЗАПРЕЩЕНО возвращать "done"', sys_p)
         self.assertIn('Подешевле', sys_p)
+
+    def test_47g_adaptive_escalation_and_bailout_retry(self):
+        # 1) Complex goal escalates immediately from gpt-6-luna to flagship gpt-6.2-sol (medium)
+        _em, call_complex = self._run_step(
+            self._base_msg(goal='Поменяй регион на Череповец', fast_agent=True, step_idx=0, effort='high'),
+            '{"action":"click","id":2,"label":"Москва"}',
+        )
+        self.assertEqual(call_complex.call_args.args[2], 'gpt-6.2-sol')
+        self.assertEqual(call_complex.call_args.kwargs['effort'], 'medium')
+
+        # 2) step_idx >= 1 escalates to flagship even for simple goal
+        _em, call_step2 = self._run_step(
+            self._base_msg(goal='Покажи меню', fast_agent=True, step_idx=1, effort='low'),
+            '{"action":"click","id":3}',
+        )
+        self.assertEqual(call_step2.call_args.args[2], 'gpt-6.2-sol')
+
+        # 3) Fast gpt-6-luna bailout triggers automatic one-shot flagship retry
+        emitted = []
+        calls = []
+        def fake_call(provider, creds, model, sys_p, usr_p, effort='', json_stop=False):
+            calls.append((model, effort, usr_p))
+            if len(calls) == 1:
+                return '{"action":"done","done":true,"answer":"Не удалось найти кнопку, нужно открыть вручную."}'
+            return '{"action":"click","id":5,"label":"Москва","done":false}'
+        with mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
+             mock.patch.object(bridge, 'load_vault', return_value=make_vault()), \
+             mock.patch.object(bridge, 'call_provider_text', side_effect=fake_call), \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_agent_step(self._base_msg(goal='Открой вкладку настроек', fast_agent=True, step_idx=0))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], 'gpt-6-luna')
+        self.assertEqual(calls[1][0], 'gpt-6.2-sol')
+        self.assertIn('ПОДСКАЗКА:', calls[1][2])
+        self.assertEqual(emitted[0][1]['plan']['action'], 'click')
 
     def test_48_remove_gigaam_deletes_dir_and_keeps_groq(self):
         emitted = []

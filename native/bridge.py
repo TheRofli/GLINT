@@ -1309,6 +1309,9 @@ def _download_gigaam_v4_files():
     done_bytes = 0
     started = time.monotonic()
     last_emit = 0.0
+    emit('progress', pct=36, text='Подключаюсь к Hugging Face…')
+    dl_sess = requests.Session()
+    dl_sess.headers.update(BROWSER_HEADERS)
     for fname, expected in GIGAAM_V4_FILES:
         dest = GIGAAM_DIR / fname
         if dest.exists():
@@ -1321,8 +1324,9 @@ def _download_gigaam_v4_files():
                 pass
         url = f'https://huggingface.co/{GIGAAM_V4_REPO}/resolve/main/{fname}'
         part = GIGAAM_DIR / (fname + '.part')
+        first_chunk = True
         try:
-            with NET.get(url, headers=BROWSER_HEADERS, stream=True, allow_redirects=True, timeout=(15, 120)) as r:
+            with dl_sess.get(url, stream=True, allow_redirects=True, timeout=(15, 120)) as r:
                 check(r)
                 with open(part, 'wb') as f:
                     for chunk in r.iter_content(chunk_size=262144):
@@ -1331,7 +1335,8 @@ def _download_gigaam_v4_files():
                         f.write(chunk)
                         done_bytes += len(chunk)
                         now = time.monotonic()
-                        if now - last_emit >= 0.25:
+                        if first_chunk or (now - last_emit >= 0.25):
+                            first_chunk = False
                             last_emit = now
                             frac = min(1.0, done_bytes / max(1, total_bytes))
                             pct = min(96, 36 + int(frac * 60))
@@ -1339,7 +1344,8 @@ def _download_gigaam_v4_files():
                             speed = mb_done / max(0.2, now - started)
                             emit('progress', pct=pct, text=f'Скачиваю GigaAM-v4 RNN-T… {mb_done:.0f} / {total_mb:.0f} МБ ({speed:.1f} МБ/с)')
             os.replace(part, dest)
-        except Exception:
+        except Exception as ex:
+            log_diag('gigaam_file_fail', f'{fname}: {type(ex).__name__}: {str(ex)[:120]}')
             try:
                 if part.exists():
                     part.unlink()
@@ -1556,7 +1562,7 @@ def handle_voice_config(msg):
         except Problem:
             raise
         except Exception as ex:
-            log_diag('gigaam_download_error', type(ex).__name__)
+            log_diag('gigaam_install_fail', f'{type(ex).__name__}: {str(ex)[:140]}')
             raise Problem('voice_install') from None
         emit('progress', pct=100, text='Готово!')
         with locked():
@@ -3088,6 +3094,9 @@ def handle_agent_step(msg):
         '- Если пользователь просит найти конкретное письмо, сообщение, товар или документ, и нужная строка (<row>) или ссылка (<a>) уже появилась в результатах поиска — ОБЯЗАТЕЛЬНО нажми на неё (click), чтобы открыть, а не просто пересказывай сниппет из списка!\n'
         '- ЗАПРЕЩЕНО возвращать "done" на странице списка писем (Gmail/Почта) или результатов поиска, если пользователь просил найти конкретное письмо, сообщение или товар и ты ещё НЕ открыл его кликом! Обязательно верни {"action":"click","id":N,"done":true,"answer":"..."} по нужной строке <row> или ссылке <a>.\n'
         '- Если пользователь просит найти «самый дешёвый» товар в каталоге/маркетплейсе: проверь кнопку сортировки («Популярные», «Подешевле», «Сначала дешевле») и при наличии нажми её для сортировки по цене, сравни ВСЕ видимые цены в списке элементов и тексте страницы, выбери действительно самый дешёвый подходящий вариант и открой его (click).\n'
+        '- НИКОГДА не сдавайся раньше времени и не пиши пользователю инструкцию «чтобы сделать X, нажмите Y» — ты сам браузерный агент, просто НАЖМИ и СДЕЛАЙ это! '
+        'Если после клика открылось модальное окно или меню (например, выбор города «Ваш город»), НЕ завершай работу — ставь "done": false и в следующем шаге выбери нужный вариант в окне. '
+        'Если ты на карточке одного товара, а пользователь просит «найти самый дешёвый» — перейди по хлебным крошкам обратно в категорию или поиск и отсортируй по цене («Подешевле»).\n'
         '- Проверяй ВЫПОЛНЕННЫЕ ШАГИ. НИКОГДА не повторяй одинаковый type с тем же текстом второй раз подряд! Если поиск уже выполнен — выбери и открой подходящий результат (<row>/<a>) или ответь пользователю.\n'
         '- Для простых команд перехода (например: "открой оригинал форка", "перейди в Issues", "открой папку") возвращай click СРАЗУ с "done": true и коротким итогом в "answer" (ОДИН шаг вместо двух). '
         'Ставь "done": false только если нужно прочитать содержимое открывшейся страницы.\n'
@@ -3122,26 +3131,79 @@ def handle_agent_step(msg):
     if page.get('excerpt'):
         user_parts.append('ТЕКСТ СТРАНИЦЫ:\n' + str(page.get('excerpt'))[:4500])
 
-    chosen_model = str(msg.get('model') or '').strip()
-    chosen_effort = str(msg.get('effort') or '')
-    if msg.get('fast_agent', True) and provider == 'openai':
+    COMPLEX_GOAL_RE = re.compile(
+        r'самый деш|дешевл|поменяй|измени|настрой|выбери|отсортир|фильтр|регион|город|сравни|заполни|купи|закажи|cheapest|change|region|city|sort|filter',
+        re.I,
+    )
+    BAILOUT_RE = re.compile(
+        r'не удалось|не могу|нужно открыть|остался|на странице нет|вручную|не найдено|попробуйте|не сработал',
+        re.I,
+    )
+    try:
+        step_idx = int(msg.get('step_idx') or 0)
+    except (TypeError, ValueError):
+        step_idx = 0
+    escalate = bool(msg.get('escalate', False))
+
+    flagship_model = str(msg.get('model') or '').strip()
+    flagship_effort = str(msg.get('effort') or 'medium')
+    fast_mode = bool(msg.get('fast_agent', True))
+    chosen_model = flagship_model
+    chosen_effort = (flagship_effort if flagship_effort in ('low', 'medium') else 'medium') if fast_mode else flagship_effort
+    used_fast = False
+
+    if (
+        fast_mode
+        and provider == 'openai'
+        and step_idx == 0
+        and not escalate
+        and not steps_log
+        and not COMPLEX_GOAL_RE.search(goal)
+    ):
         avail_ids = {m.get('id') for m in (creds.get('models') or []) if isinstance(m, dict) and m.get('id')}
         for candidate in ('gpt-6-luna', 'gpt-5.6-luna'):
             if candidate in avail_ids:
                 chosen_model = candidate
                 chosen_effort = 'low'
+                used_fast = (candidate != flagship_model)
                 break
 
+    user_prompt = '\n\n'.join(user_parts)
     raw_text = call_provider_text(
         provider,
         creds,
         chosen_model,
         system_prompt,
-        '\n\n'.join(user_parts),
+        user_prompt,
         effort=chosen_effort,
         json_stop=True,
     )
     plan = validate_agent_plan(_extract_json_obj(raw_text), fallback_text=raw_text)
+
+    if (
+        used_fast
+        and plan.get('action') == 'done'
+        and BAILOUT_RE.search(str(plan.get('answer') or ''))
+        and flagship_model
+        and flagship_model != chosen_model
+    ):
+        retry_prompt = (
+            user_prompt
+            + '\n\nПОДСКАЗКА: предыдущая быстрая попытка сдалась без действий. '
+            'Внимательно изучи ВСЕ элементы (шапку сайта, выбор города/региона, хлебные крошки категорий, '
+            'сортировку, поиск, модальные окна) и выполни реальное действие вместо отказа.'
+        )
+        raw_retry = call_provider_text(
+            provider,
+            creds,
+            flagship_model,
+            system_prompt,
+            retry_prompt,
+            effort='medium',
+            json_stop=True,
+        )
+        plan = validate_agent_plan(_extract_json_obj(raw_retry), fallback_text=raw_retry)
+
     emit('agent_action', plan=plan)
 
 
@@ -3198,7 +3260,13 @@ def main():
         if size > MAX_PAYLOAD:
             raise Problem('size')
         msg = json.loads(read_exact(size))
-        threading.Thread(target=stop_on_disconnect, daemon=True).start()
+        # On Windows, blocking ReadFile on stdin in a background thread deadlocks numpy/onnxruntime .pyd DllMain init.
+        needs_onnx = (
+            msg.get('op') == 'voice_config'
+            or (msg.get('op') == 'transcribe' and str(msg.get('provider') or '').lower() == 'gigaam')
+        )
+        if not needs_onnx:
+            threading.Thread(target=stop_on_disconnect, daemon=True).start()
         handle(msg)
     except Problem as ex:
         emit('error', code=str(ex))
