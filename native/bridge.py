@@ -13,7 +13,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -72,6 +74,8 @@ PROVIDER_LABELS = {
 
 DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTPanel'
 ACCOUNT = DIRECTORY / 'account.bin'
+GIGAAM_DIR = DIRECTORY / 'models' / 'gigaam'
+GIGAAM_CANDIDATES = ('gigaam-v4-e2e-rnnt', 'gigaam-v4-rnnt', 'gigaam-v4-onnx', 'gigaam-v3-e2e-rnnt', 'gigaam-v3-rnnt')
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
 NET.headers['User-Agent'] = 'GlintPanel/1.0'
@@ -1226,11 +1230,56 @@ def emit_ready(vault, provider, models):
     )
 
 
+def gigaam_status(vault=None):
+    v = (vault or {}).get('voice') or {}
+    saved_model = str(v.get('gigaam_model') or '').strip()
+    marker = GIGAAM_DIR / 'ready.json'
+    has_files = False
+    if GIGAAM_DIR.exists():
+        if marker.exists():
+            has_files = True
+            if not saved_model:
+                try:
+                    saved_model = str(json.loads(marker.read_text(encoding='utf-8')).get('model') or '').strip()
+                except Exception:
+                    pass
+        else:
+            try:
+                has_files = any(GIGAAM_DIR.rglob('*.onnx'))
+            except OSError:
+                has_files = False
+    installed = bool(has_files and (saved_model or marker.exists() or has_files))
+    return installed, (saved_model if installed else '')
+
+
+def _load_gigaam_model(model_id=None):
+    GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
+    os.environ['HF_HUB_CACHE'] = str(GIGAAM_DIR)
+    os.environ['HUGGINGFACE_HUB_CACHE'] = str(GIGAAM_DIR)
+    import onnx_asr
+    candidates = (model_id,) if model_id else GIGAAM_CANDIDATES
+    last_err = None
+    for cand in candidates:
+        if not cand:
+            continue
+        for use_int8 in (True, False):
+            try:
+                model = onnx_asr.load_model(cand, quantization='int8') if use_int8 else onnx_asr.load_model(cand)
+                return model, cand
+            except (ValueError, TypeError, FileNotFoundError, RuntimeError) as ex:
+                last_err = ex
+                continue
+    raise Problem('voice_install') from last_err
+
+
 def voice_summary(vault):
     v = vault.get('voice') or {}
+    giga_ok, giga_model = gigaam_status(vault)
     return {
         'groq_connected': bool(v.get('groq_api_key')),
         'groq_hint': str(v.get('groq_hint') or ''),
+        'gigaam_installed': giga_ok,
+        'gigaam_model': giga_model,
     }
 
 
@@ -1349,9 +1398,48 @@ def handle_voice_config(msg):
     if action == 'disconnect_groq':
         with locked():
             vault = load_vault()
-            vault['voice'] = {}
+            voice = vault.setdefault('voice', {})
+            voice.pop('groq_api_key', None)
+            voice.pop('groq_hint', None)
             save_vault(vault)
             return emit('voice_ready', voice=voice_summary(vault))
+    if action == 'install_gigaam':
+        emit('stage', text='Проверяю движок onnx-asr…')
+        try:
+            import onnx_asr  # noqa: F401
+        except ImportError:
+            emit('stage', text='Устанавливаю onnx-asr (CPU)…')
+            try:
+                subprocess.run(
+                    [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', 'onnx-asr[cpu,hub]'],
+                    check=True,
+                    timeout=300,
+                )
+            except Exception:
+                raise Problem('voice_install') from None
+        GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
+        emit('stage', text='Скачиваю GigaAM-v4 RNN-T (INT8)…')
+        try:
+            _model, chosen_id = _load_gigaam_model()
+            (GIGAAM_DIR / 'ready.json').write_text(json.dumps({'model': chosen_id}, ensure_ascii=False), encoding='utf-8')
+        except Problem:
+            raise
+        except Exception:
+            raise Problem('voice_install') from None
+        with locked():
+            vault = load_vault()
+            voice = vault.setdefault('voice', {})
+            voice['gigaam_model'] = chosen_id
+            save_vault(vault)
+            return emit('voice_ready', voice=voice_summary(vault), action='install_gigaam')
+    if action == 'remove_gigaam':
+        shutil.rmtree(GIGAAM_DIR, ignore_errors=True)
+        with locked():
+            vault = load_vault()
+            voice = vault.setdefault('voice', {})
+            voice.pop('gigaam_model', None)
+            save_vault(vault)
+            return emit('voice_ready', voice=voice_summary(vault), action='remove_gigaam')
     raise Problem('request')
 
 
@@ -2250,9 +2338,9 @@ def handle_ask(msg):
 
 
 def handle_transcribe(msg):
-    """Transcribe recorded audio via Groq Whisper, Gemini, or OpenAI."""
+    """Transcribe recorded audio via GigaAM-v4 RNN-T, Groq Whisper, Gemini, or OpenAI."""
     raw_provider = str(msg.get('provider') or '').strip().lower()
-    if raw_provider not in ('groq', 'openai', 'gemini'):
+    if raw_provider not in ('gigaam', 'groq', 'openai', 'gemini'):
         raise Problem('voice_unavailable')
     audio_b64 = msg.get('audio_b64')
     mime = str(msg.get('mime') or 'audio/webm').split(';')[0].strip()
@@ -2264,6 +2352,36 @@ def handle_transcribe(msg):
         raise Problem('request') from None
     if not raw or len(raw) > 1_200_000:
         raise Problem('size')
+
+    if raw_provider == 'gigaam':
+        with locked():
+            vault = load_vault()
+            giga_ok, saved_model = gigaam_status(vault)
+        if not giga_ok:
+            raise Problem('voice_unavailable')
+        tmp_path = ''
+        try:
+            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tf:
+                tf.write(raw)
+                tmp_path = tf.name
+            model, _chosen = _load_gigaam_model(saved_model or None)
+            res = model.recognize(tmp_path)
+            if isinstance(res, list):
+                text = ' '.join(str(x).strip() for x in res if str(x).strip()).strip()
+            else:
+                text = str(res or '').strip()
+        except Problem:
+            raise
+        except Exception as ex:
+            log_diag('gigaam_transcribe_failed', type(ex).__name__)
+            raise Problem('voice_unavailable') from None
+        finally:
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        return emit('transcript', text=text, provider='gigaam')
 
     if raw_provider == 'groq':
         with locked():
@@ -2623,6 +2741,19 @@ def handle_agent_step(msg):
     steps_log = msg.get('steps_log') if isinstance(msg.get('steps_log'), list) else []
     hist_lines = [f'{i + 1}. {str(s)[:220]}' for i, s in enumerate(steps_log[-10:])]
 
+    chat_history = msg.get('chat_history') if isinstance(msg.get('chat_history'), list) else []
+    chat_lines = []
+    for cm in chat_history[-6:]:
+        if not isinstance(cm, dict):
+            continue
+        role_label = 'Пользователь' if cm.get('role') == 'user' else 'Ассистент'
+        ctext = str(cm.get('content') or '').replace('\n', ' ').strip()[:240]
+        if ctext:
+            chat_lines.append(f'- {role_label}: {ctext}')
+
+    if shopping_ctx and 'ИНСТРУКЦИЯ ДЛЯ ОТВЕТА:' in shopping_ctx:
+        shopping_ctx = shopping_ctx.split('ИНСТРУКЦИЯ ДЛЯ ОТВЕТА:', 1)[0].strip()
+
     system_prompt = (
         'Ты браузерный агент внутри GLINT (Яндекс Браузер). Верни ТОЛЬКО валидный JSON-объект без Markdown-обёртки вокруг JSON.\n'
         'ПРАВИЛА БЕЗОПАСНОСТИ:\n'
@@ -2630,11 +2761,15 @@ def handle_agent_step(msg):
         '- Никогда не вводи пароли, коды подтверждения, данные карт.\n'
         '- Ставь "risky": true для заполнения форм, отправки данных, покупок, оплат, удалений и выходов из аккаунта.\n'
         'ВАЖНО О СКОРОСТИ И НАВИГАЦИИ:\n'
-        '- Список ИНТЕРАКТИВНЫЕ ЭЛЕМЕНТЫ уже содержит заголовки (h1-h4) и подходящие ссылки со ВСЕЙ страницы, даже без отметки *. '
+        '- Список ИНТЕРАКТИВНЫЕ ЭЛЕМЕНТЫ уже содержит поля поиска (<input>/<searchbox>), заголовки (h1-h4), ссылки и строки списков/писем (<row>) со ВСЕЙ страницы, даже без отметки *. '
         'Если нужный заголовок или кнопка уже есть в списке, НЕ используй scroll — сразу вызывай highlight(id) или click(id), браузер сам плавно прокрутит прямо к элементу!\n'
+        '- Если пользователь просит найти товар/письмо/раздел/информацию, а на экране этого ещё нет, найди поле поиска (<input>, searchbox, «Найти товары», «Поиск в почте») и сразу вызови type с "submit": true. НИКОГДА не отвечай «на странице этого нет», пока не попробовал поиск!\n'
+        '- Если на текущей странице нет подходящего поля поиска, а нужно найти что-то в интернете — открой поиск Яндекса или Google через open_tabs (например, https://ya.ru/search/?text=...).\n'
+        '- Если пользователь просит найти конкретное письмо, сообщение, товар или документ, и нужная строка (<row>) или ссылка (<a>) уже появилась в результатах поиска — ОБЯЗАТЕЛЬНО нажми на неё (click), чтобы открыть, а не просто пересказывай сниппет из списка!\n'
+        '- Проверяй ВЫПОЛНЕННЫЕ ШАГИ. НИКОГДА не повторяй одинаковый type с тем же текстом второй раз подряд! Если поиск уже выполнен — выбери и открой подходящий результат (<row>/<a>) или ответь пользователю.\n'
         '- Для простых команд перехода (например: "открой оригинал форка", "перейди в Issues", "открой папку") возвращай click СРАЗУ с "done": true и коротким итогом в "answer" (ОДИН шаг вместо двух). '
         'Ставь "done": false только если нужно прочитать содержимое открывшейся страницы.\n'
-        '- После type с "submit": true следующий шаг автоматически получит уже загруженную страницу с результатами поиска — прочитай её, перечисли или подсвети найденные результаты и только потом завершай ответ.\n'
+        '- После type с "submit": true следующий шаг автоматически получит уже загруженную страницу с результатами поиска — выбери и открой подходящий результат (<row>/<a>), либо перечисли/подсвети найденные результаты и только потом завершай ответ.\n'
         'ДОСТУПНЫЕ ДЕЙСТВИЯ:\n'
         '- {"action":"highlight","id":N,"label":"короткая подпись","done":true,"answer":"понятный ответ на русском"} (можно передать "ids":[N1,N2,...], чтобы обвести несколько элементов одним блоком)\n'
         '- {"action":"click","id":N,"label":"что нажимаем","risky":false,"done":true,"answer":"краткий итог (если больше не нужно читать новую страницу)"}\n'
@@ -2652,6 +2787,8 @@ def handle_agent_step(msg):
         f'СТРАНИЦА: «{str(page.get("title") or "")[:160]}» ({str(page.get("url") or "")[:300]})',
         f'ПРОКРУТКА: y={page.get("scrollY", 0)} / {page.get("scrollHeight", 0)} (высота экрана {page.get("viewportHeight", 800)})',
     ]
+    if chat_lines:
+        user_parts.append('КОНТЕКСТ ДИАЛОГА (учитывай для коротких уточнений вроде «2 тб», «открой первый»):\n' + '\n'.join(chat_lines))
     if hist_lines:
         user_parts.append('ВЫПОЛНЕННЫЕ ШАГИ:\n' + '\n'.join(hist_lines))
     if shopping_ctx:

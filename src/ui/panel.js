@@ -69,7 +69,7 @@ const mpHiddenInfo = $('#mpHiddenInfo');
 let source = null;
 let hostKind = 'overlay'; // 'sidepanel' | 'overlay' | 'window'
 let displayMode = 'sidepanel';
-let voiceState = { groq_connected: false, groq_hint: '' };
+let voiceState = { groq_connected: false, groq_hint: '', gigaam_installed: false, gigaam_model: '' };
 let wire = null;
 let busy = '';
 let lastOp = '';
@@ -653,6 +653,32 @@ function applyModelsPreset(preset) {
   if (!modelPopover.hidden && !mpModelsPage.hidden) renderModelsList();
 }
 
+function setGigaamFeedback(text = '', kind = '') {
+  const box = $('#gigaamFeedback');
+  if (!box) return;
+  box.textContent = text;
+  box.hidden = !text;
+  box.className = 'cardFeedback' + (kind ? ' ' + kind : '');
+}
+
+function updateGigaamUi() {
+  const ok = !!voiceState.gigaam_installed;
+  const pill = $('#state-gigaam');
+  if (pill) { pill.textContent = ok ? 'Скачана' : 'Не скачана'; pill.classList.toggle('ok', ok); }
+  const hint = $('#hint-gigaam');
+  if (hint) {
+    hint.textContent = ok
+      ? `Офлайн-модель активна (${voiceState.gigaam_model || 'gigaam-v4-e2e-rnnt'}). Работает локально на CPU без ключей (RU/EN).`
+      : 'Локальная офлайн-модель от Сбера (INT8, ~200 МБ). Точное распознавание RU + EN с пунктуацией без API-ключей.';
+  }
+  const inst = $('#actions-gigaam-install');
+  if (inst) inst.hidden = ok;
+  const ready = $('#actions-gigaam-ready');
+  if (ready) ready.hidden = !ok;
+  const btn = $('#btn-gigaam-install');
+  if (btn && busy !== 'voice_config') { btn.disabled = false; btn.textContent = 'Скачать модель (~200 МБ)'; }
+}
+
 function updateGroqUi() {
   const ok = !!voiceState.groq_connected;
   const pill = $('#state-groq');
@@ -669,7 +695,8 @@ function renderVoiceOptions() {
   const wrap = $('#voiceOptions');
   wrap.replaceChildren();
   const defs = [
-    ['auto', 'Авто', 'Groq (RU/EN автоязык) → Диктовка Windows', true, 'Авто'],
+    ['auto', 'Авто', 'GigaAM-v4 → Groq → Диктовка Windows', true, 'Авто'],
+    ['gigaam', 'GigaAM-v4 RNN-T (офлайн)', 'Локально на ПК · точный RU/EN + пунктуация', !!voiceState.gigaam_installed, voiceState.gigaam_installed ? 'Скачана' : 'Не скачана'],
     ['groq', 'Groq Whisper', 'whisper-large-v3-turbo · автоязык RU/EN без окон Windows', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
     ['gemini', 'Gemini 2.5 Flash', 'Скоро появится.', !DISABLED_PROVIDERS.has('gemini') && !!providersState.gemini?.connected, DISABLED_PROVIDERS.has('gemini') ? 'Скоро' : (providersState.gemini?.connected ? 'Подключён' : 'Нет ключа')],
     ['windows', 'Диктовка Windows (Win+H)', 'Без ключей, но язык = текущая раскладка ПК; закрывается на ×', true, 'Встроен'],
@@ -682,7 +709,7 @@ function renderVoiceOptions() {
     btn.setAttribute('aria-checked', String(voiceProvider === id));
     const txt = el('span', 'voiceOptText');
     txt.append(el('span', 'voiceOptTitle', title), el('span', 'voiceOptSub', sub));
-    const pill = el('span', 'statePill' + (enabled && (id === 'gemini' || id === 'groq' || id === 'windows') ? ' ok' : ''), badge);
+    const pill = el('span', 'statePill' + (enabled && (id === 'gigaam' || id === 'gemini' || id === 'groq' || id === 'windows') ? ' ok' : ''), badge);
     btn.append(txt, pill);
     btn.addEventListener('click', () => {
       if (!enabled) return;
@@ -692,6 +719,7 @@ function renderVoiceOptions() {
     });
     wrap.append(btn);
   }
+  updateGigaamUi();
   updateGroqUi();
 }
 
@@ -820,6 +848,10 @@ function setStatus(active = false, text = '') {
   statusEl.hidden = !active;
   statusTextEl.textContent = text;
   statusTextEl.hidden = !text;
+  if (active) {
+    scrollBottom();
+    requestAnimationFrame(() => scrollBottom());
+  }
 }
 
 function isNearBottom(threshold = 120) {
@@ -1425,6 +1457,8 @@ function ask() {
   const cardsHost = el('div', 'vcHost');
   const answer = el('div', 'answer');
   threadEl.append(meta, thinkingBox, cardsHost, answer);
+  scrollBottom();
+  requestAnimationFrame(() => scrollBottom());
 
   const startedAt = performance.now();
   draft = { meta, teleEl, thinkingBox, thinkingBody, thinkingText: '', cardsHost, cards: null, answer, text: '', startedAt };
@@ -1551,54 +1585,45 @@ function isRiskyAgentAction(plan, snapshot, allowedUrls) {
   return false;
 }
 
-function agentActionIcon(actionKind, state = 'active') {
+function agentBulletShape(actionKind, state = 'active') {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('width', '13');
-  svg.setAttribute('height', '13');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.6');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  const addPath = d => {
-    const p = document.createElementNS(ns, 'path');
-    p.setAttribute('d', d);
-    svg.append(p);
-  };
+  svg.setAttribute('viewBox', '0 0 14 14');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
   const kind = state === 'warn' ? 'warn' : actionKind;
   if (kind === 'warn') {
-    addPath('M8 2.4 13.4 12.2a1 1 0 0 1-.88 1.48H3.48a1 1 0 0 1-.88-1.48L8 2.4Z');
-    addPath('M8 6.4v2.9');
-    addPath('M8 11.3h.01');
-  } else if (kind === 'click') {
-    addPath('M3.8 2.6 12.2 7.2 8.2 8.6 6.6 12.6 3.8 2.6Z');
-    addPath('M9.4 9.8 12.4 12.8');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M7 1.3c1.2 0 1.9 1.6 3 2.7s2.7 1.8 2.7 3-1.6 1.9-2.7 3-1.8 2.7-3 2.7-1.9-1.6-3-2.7S1.3 8.2 1.3 7 2.9 5.1 4 4 5.8 1.3 7 1.3Z');
+    p.setAttribute('fill', 'currentColor');
+    svg.append(p);
+  } else if (kind === 'click' || kind === 'open_tabs') {
+    const c = document.createElementNS(ns, 'circle');
+    c.setAttribute('cx', '7');
+    c.setAttribute('cy', '7');
+    c.setAttribute('r', '5.1');
+    c.setAttribute('fill', 'currentColor');
+    svg.append(c);
   } else if (kind === 'type' || kind === 'select') {
-    addPath('M3 12.5h10');
-    addPath('M4.5 9.8 10.6 3.7a1.1 1.1 0 0 1 1.56 1.56L6.06 11.36 4 11.9l.5-2.1Z');
-  } else if (kind === 'open_tabs') {
-    addPath('M6.8 4.2H4.2A1.4 1.4 0 0 0 2.8 5.6v6.2a1.4 1.4 0 0 0 1.4 1.4h6.2a1.4 1.4 0 0 0 1.4-1.4V9.2');
-    addPath('M8.8 2.8h4.4v4.4');
-    addPath('M13.1 2.9 7.5 8.5');
-  } else if (kind === 'navigate') {
-    addPath('M3.2 8h9.6');
-    addPath('M9.2 4.4 12.8 8l-3.6 3.6');
-  } else if (kind === 'back') {
-    addPath('M12.8 8H3.2');
-    addPath('M6.8 4.4 3.2 8l3.6 3.6');
-  } else if (kind === 'scroll') {
-    addPath('M8 3.2v9.6');
-    addPath('M4.6 9.4 8 12.8l3.4-3.4');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M7 1.1 8.8 5.2 12.9 7 8.8 8.8 7 12.9 5.2 8.8 1.1 7 5.2 5.2Z');
+    p.setAttribute('fill', 'currentColor');
+    svg.append(p);
+  } else if (kind === 'navigate' || kind === 'scroll' || kind === 'back') {
+    const r = document.createElementNS(ns, 'rect');
+    r.setAttribute('x', kind === 'scroll' ? '4.1' : '2');
+    r.setAttribute('y', kind === 'scroll' ? '2' : '4.1');
+    r.setAttribute('width', kind === 'scroll' ? '5.8' : '10');
+    r.setAttribute('height', kind === 'scroll' ? '10' : '5.8');
+    r.setAttribute('rx', '2.9');
+    r.setAttribute('fill', 'currentColor');
+    svg.append(r);
   } else {
-    // highlight: focus corners + center spark
-    addPath('M2.6 5.6V4a1.4 1.4 0 0 1 1.4-1.4h1.6');
-    addPath('M10.4 2.6H12A1.4 1.4 0 0 1 13.4 4v1.6');
-    addPath('M13.4 10.4V12a1.4 1.4 0 0 1-1.4 1.4h-1.6');
-    addPath('M5.6 13.4H4A1.4 1.4 0 0 1 2.6 12v-1.6');
-    addPath('M8 5.8v4.4');
-    addPath('M5.8 8h4.4');
+    // highlight: painterly M3 Expressive 4-petal clover
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M4.5 1.8a2.7 2.7 0 0 1 2.5 1.7 2.7 2.7 0 0 1 5.2 1 2.7 2.7 0 0 1-1.7 2.5 2.7 2.7 0 0 1-1 5.2 2.7 2.7 0 0 1-2.5-1.7 2.7 2.7 0 0 1-5.2-1 2.7 2.7 0 0 1 1.7-2.5 2.7 2.7 0 0 1 1-5.2Z');
+    p.setAttribute('fill', 'currentColor');
+    svg.append(p);
   }
   return svg;
 }
@@ -1607,9 +1632,9 @@ function askAgentConfirm(traceEl, verb, detail) {
   return new Promise(resolve => {
     const card = el('div', 'agentConfirm');
     const head = el('div', 'agentConfirmHead');
-    const iconBadge = el('span', 'agentStepIcon');
-    iconBadge.append(agentActionIcon('warn', 'warn'));
-    head.append(iconBadge, el('span', 'agentConfirmTitle', 'Подтвердить действие'));
+    const bullet = el('span', 'agentBullet warn');
+    bullet.append(agentBulletShape('warn', 'warn'));
+    head.append(bullet, el('span', 'agentConfirmTitle', 'Подтвердить действие'));
     card.append(head);
     const body = el('div', 'agentConfirmText');
     body.append(el('span', 'agentConfirmVerb', verb));
@@ -1648,9 +1673,9 @@ function askAgentConfirm(traceEl, verb, detail) {
 function addAgentStepRow(traceEl, verb, detail, actionKind = 'highlight', state = 'active') {
   const row = el('div', 'agentStep' + (state ? ' ' + state : ''));
   row.dataset.action = actionKind;
-  const iconWrap = el('span', 'agentStepIcon');
-  iconWrap.append(agentActionIcon(actionKind, state));
-  row.append(iconWrap, el('span', 'agentStepVerb', verb));
+  const bullet = el('span', 'agentBullet ' + (state === 'warn' ? 'warn' : actionKind));
+  bullet.append(agentBulletShape(actionKind, state));
+  row.append(bullet, el('span', 'agentStepVerb', verb));
   if (detail) row.append(el('span', 'agentStepDetail', detail));
   traceEl.append(row);
   scrollBottom();
@@ -1661,8 +1686,11 @@ function markAgentStepRow(row, verb, detail, state = 'done') {
   if (!row) return;
   const actionKind = row.dataset.action || 'highlight';
   row.className = 'agentStep ' + state;
-  const iconWrap = row.querySelector('.agentStepIcon');
-  if (iconWrap) iconWrap.replaceChildren(agentActionIcon(actionKind, state));
+  const bullet = row.querySelector('.agentBullet');
+  if (bullet) {
+    bullet.className = 'agentBullet ' + (state === 'warn' ? 'warn' : actionKind);
+    bullet.replaceChildren(agentBulletShape(actionKind, state));
+  }
   const verbEl = row.querySelector('.agentStepVerb');
   if (verbEl && verb) verbEl.textContent = verb;
   let detailEl = row.querySelector('.agentStepDetail');
@@ -1712,9 +1740,10 @@ async function runAgentLoop() {
 
   const stepsLog = [];
   const allowedUrls = new Set();
-  const isShoppingGoal =
-    /(?:дешевл|выгодн|сравни цен|где купить|cheaper|best price)/i.test(goal) ||
-    (/(?:найд[иё]|поищ)/i.test(goal) && Boolean(pageContext?.product));
+  const isShoppingGoal = /(?:дешевл|выгодн|сравни цен|cheaper|best price)/i.test(goal);
+  let lastActionSig = '';
+  let lastActionUrl = '';
+  let dupCount = 0;
   let finalAnswer = '';
 
   try {
@@ -1749,6 +1778,7 @@ async function runAgentLoop() {
           elements: snap.elements,
         },
         steps_log: stepsLog,
+        chat_history: history.slice(-6).map(m => ({ role: m.role, content: String(m.content || '').slice(0, 260) })),
       };
       if (step === 0 && isShoppingGoal && pageContext) {
         packet.shopping = true;
@@ -1774,6 +1804,20 @@ async function runAgentLoop() {
         finalAnswer = plan.answer || 'Готово.';
         break;
       }
+
+      const actionSig = JSON.stringify([plan.action, plan.id || 0, String(plan.text || '').trim().toLowerCase(), plan.url || '']);
+      if (actionSig === lastActionSig && snap.url === lastActionUrl && ['type', 'click', 'select', 'scroll'].includes(plan.action)) {
+        dupCount++;
+        if (dupCount >= 2) {
+          finalAnswer = plan.answer || 'Действие уже выполнено на этой странице — посмотри результаты выше.';
+          break;
+        }
+        stepsLog.push('ПОВТОР ЗАБЛОКИРОВАН: это действие уже выполнено на текущей странице. Не повторяй ввод — выбери и открой нужный результат из списка элементов или заверши ответ.');
+        continue;
+      }
+      lastActionSig = actionSig;
+      lastActionUrl = snap.url || '';
+      dupCount = 0;
 
       const [actionVerb, actionDetail] = (() => {
         if (plan.action === 'highlight') return ['Подсветка', plan.label || 'Элемент'];
@@ -1869,6 +1913,8 @@ function submit() {
   inputEl.value = '';
   resizeInput();
   addUserBubble(pending + (noteParts.length ? ` [${noteParts.join(' · ')}]` : ''), history.length);
+  scrollBottom();
+  requestAnimationFrame(() => scrollBottom());
   if (agentMode && !attachedImages.length && !attachedFiles.length) runAgentLoop();
   else ask();
 }
@@ -1898,6 +1944,7 @@ const REASONS = {
   auth_key: 'Неверный API-ключ или Authorization Key. Проверь настройки.',
   tls: 'Ошибка TLS-сертификата GigaChat. Включи обход проверки НУЦ в настройках GigaChat.',
   voice_unavailable: 'Не удалось запустить голосовой ввод. Проверь микрофон или выбери другой источник в настройках голоса.',
+  voice_install: 'Не удалось скачать или установить GigaAM-v4. Проверь интернет и попробуй снова.',
   cancelled: 'Вход отменён.',
   expired: 'Время ожидания входа истекло.',
   busy: 'В другой панели уже идёт подключение.',
@@ -1926,7 +1973,10 @@ function fail(code) {
   if (lastOp === 'voice_config') {
     const gb = $('#btn-groq-connect');
     if (gb) { gb.disabled = false; gb.textContent = 'Подключить'; }
-    setGroqFeedback(text, 'error');
+    const gigaBtn = $('#btn-gigaam-install');
+    if (gigaBtn) { gigaBtn.disabled = false; gigaBtn.textContent = 'Скачать модель (~200 МБ)'; }
+    if (code === 'voice_install') setGigaamFeedback(text, 'error');
+    else setGroqFeedback(text, 'error');
   }
   busy = '';
   inputEl.hidden = false;
@@ -1958,6 +2008,8 @@ function applyProvidersPayload(payload) {
     voiceState = {
       groq_connected: !!payload.voice.groq_connected,
       groq_hint: payload.voice.groq_hint || '',
+      gigaam_installed: !!payload.voice.gigaam_installed,
+      gigaam_model: payload.voice.gigaam_model || '',
     };
   }
   if (!payload?.providers) return;
@@ -2046,7 +2098,8 @@ function run(op, data = {}) {
     port.onMessage.addListener(msg => {
       if (wire !== port) return;
       if (msg.type === 'stage') {
-        setStatus(true, '');
+        if (op === 'voice_config' && msg.text) setGigaamFeedback(msg.text);
+        else setStatus(true, '');
         return;
       }
       if (msg.type === 'cards' && draft?.cardsHost) {
@@ -2086,16 +2139,31 @@ function run(op, data = {}) {
       if (msg.type === 'voice_ready') {
         const gb = $('#btn-groq-connect');
         if (gb) { gb.disabled = false; gb.textContent = 'Подключить'; }
+        const gigaBtn = $('#btn-gigaam-install');
+        if (gigaBtn) { gigaBtn.disabled = false; gigaBtn.textContent = 'Скачать модель (~200 МБ)'; }
         applyProvidersPayload({ voice: msg.voice });
-        if (msg.voice?.groq_connected && voiceProvider !== 'groq') {
-          voiceProvider = 'groq';
+        if (msg.action === 'install_gigaam' && msg.voice?.gigaam_installed) {
+          voiceProvider = 'gigaam';
           chrome.storage.local.set({ voiceProvider }).catch(() => {});
-        } else if (!msg.voice?.groq_connected && voiceProvider === 'groq') {
-          voiceProvider = 'auto';
-          chrome.storage.local.set({ voiceProvider }).catch(() => {});
+          setGigaamFeedback('GigaAM-v4 RNN-T готова и выбрана по умолчанию.', 'ok');
+        } else if (msg.action === 'remove_gigaam') {
+          if (voiceProvider === 'gigaam') {
+            voiceProvider = 'auto';
+            chrome.storage.local.set({ voiceProvider }).catch(() => {});
+          }
+          setGigaamFeedback('Модель удалена с диска.', '');
+        } else {
+          if (msg.voice?.groq_connected && voiceProvider !== 'groq') {
+            voiceProvider = 'groq';
+            chrome.storage.local.set({ voiceProvider }).catch(() => {});
+          } else if (!msg.voice?.groq_connected && voiceProvider === 'groq') {
+            voiceProvider = 'auto';
+            chrome.storage.local.set({ voiceProvider }).catch(() => {});
+          }
+          $('#input-groq-key').value = '';
+          setGroqFeedback(msg.voice?.groq_connected ? 'Подключён и выбран для голосового ввода (RU/EN).' : '', msg.voice?.groq_connected ? 'ok' : '');
         }
-        $('#input-groq-key').value = '';
-        setGroqFeedback(msg.voice?.groq_connected ? 'Подключён и выбран для голосового ввода (RU/EN).' : '', msg.voice?.groq_connected ? 'ok' : '');
+        updateGigaamUi();
         updateGroqUi();
         if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
         syncControls();
@@ -2147,14 +2215,71 @@ function hidePanel() {
   try { source?.postMessage({ type: 'hide' }); } catch {}
 }
 
-// Voice Input: auto (Groq -> Gemini -> Windows Win+H), Groq Whisper, Gemini, Windows Win+H
+// Voice Input: auto (GigaAM-v4 -> Groq -> Gemini -> Windows Win+H)
 function resolveVoiceProvider() {
   if (voiceProvider === 'windows') return 'windows';
+  if (voiceProvider === 'gigaam' && voiceState.gigaam_installed) return 'gigaam';
   if (voiceProvider === 'groq' && voiceState.groq_connected) return 'groq';
   if (voiceProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
+  if (voiceState.gigaam_installed) return 'gigaam';
   if (voiceState.groq_connected) return 'groq';
   if (providersState.gemini?.connected) return 'gemini';
   return 'windows';
+}
+
+function encodeWav16k(float32Samples) {
+  const sampleRate = 16000;
+  const numSamples = float32Samples.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++, offset += 2) {
+    const s = Math.max(-1, Math.min(1, float32Samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+async function blobToWav16kBase64(blob) {
+  const arrayBuf = await blob.arrayBuffer();
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx();
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    const targetLen = Math.max(1, Math.ceil(decoded.duration * 16000));
+    const offCtx = new OfflineAudioContext(1, targetLen, 16000);
+    const src = offCtx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offCtx.destination);
+    src.start(0);
+    const rendered = await offCtx.startRendering();
+    const wavBlob = encodeWav16k(rendered.getChannelData(0));
+    return await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onloadend = () => {
+        const dataUrl = String(r.result || '');
+        resolve(dataUrl.includes(',') ? dataUrl.split(',')[1] : '');
+      };
+      r.onerror = () => reject(new Error('wav'));
+      r.readAsDataURL(wavBlob);
+    });
+  } finally {
+    ctx.close().catch(() => {});
+  }
 }
 
 function stopWinDictateVisual() {
@@ -2210,11 +2335,20 @@ async function startVoiceViaProvider(provider) {
   const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
   mediaRecorder = new MediaRecorder(mediaStream, { mimeType: mime });
   mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
-  mediaRecorder.onstop = () => {
+  mediaRecorder.onstop = async () => {
     const blob = new Blob(audioChunks, { type: mime });
     audioChunks = [];
     if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
     if (!blob.size) return;
+    if (provider === 'gigaam') {
+      try {
+        const b64 = await blobToWav16kBase64(blob);
+        if (b64) run('transcribe', { provider: 'gigaam', audio_b64: b64, mime: 'audio/wav' });
+      } catch {
+        fail('voice_unavailable');
+      }
+      return;
+    }
     const reader = new FileReader();
     reader.onloadend = () => {
       const dataUrl = String(reader.result || '');
@@ -2252,7 +2386,12 @@ async function loadPrefs() {
     if (typeof p.agentAuto === 'boolean') agentAuto = p.agentAuto;
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
     if (p.voiceCache && typeof p.voiceCache === 'object') {
-      voiceState = { groq_connected: !!p.voiceCache.groq_connected, groq_hint: p.voiceCache.groq_hint || '' };
+      voiceState = {
+        groq_connected: !!p.voiceCache.groq_connected,
+        groq_hint: p.voiceCache.groq_hint || '',
+        gigaam_installed: !!p.voiceCache.gigaam_installed,
+        gigaam_model: p.voiceCache.gigaam_model || '',
+      };
     }
     if (p.providersCache && typeof p.providersCache === 'object') {
       for (const id of PROVIDERS) {
@@ -2276,7 +2415,7 @@ async function loadPrefs() {
     if (p.themeMode && ['auto', 'dark', 'light'].includes(p.themeMode)) themeMode = p.themeMode;
     if (typeof p.autoSend === 'boolean') autoSend = p.autoSend;
     if (typeof p.attachByDefault === 'boolean') attachByDefault = p.attachByDefault;
-    if (['auto', 'windows', 'gemini', 'groq'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
+    if (['auto', 'gigaam', 'windows', 'gemini', 'groq'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
     else voiceProvider = 'auto';
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
     if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
@@ -2295,6 +2434,7 @@ async function loadPrefs() {
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
+  updateGigaamUi();
   updateGroqUi();
   updateAgentUi();
 }
@@ -2646,6 +2786,17 @@ $('#btn-gigachat-connect').addEventListener('click', () => {
 });
 $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provider: 'gigachat', connection: providersState.gigachat?.connection }));
 
+$('#btn-gigaam-install').addEventListener('click', () => {
+  const btn = $('#btn-gigaam-install');
+  btn.disabled = true;
+  btn.textContent = 'Устанавливаю…';
+  setGigaamFeedback('Подготавливаю onnx-asr и GigaAM-v4 RNN-T (может занять ~1–2 мин)…');
+  run('voice_config', { action: 'install_gigaam' });
+});
+$('#btn-gigaam-remove').addEventListener('click', () => {
+  setGigaamFeedback('Удаляю модель…');
+  run('voice_config', { action: 'remove_gigaam' });
+});
 $('#btn-groq-connect').addEventListener('click', () => {
   const k = $('#input-groq-key').value.trim();
   if (!k) { setGroqFeedback('Вставь ключ Groq (gsk_…).', 'error'); return; }

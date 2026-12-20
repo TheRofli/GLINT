@@ -155,9 +155,23 @@
       <p id="modelsEmptyHint" class="emptyHint" hidden>Сначала подключи провайдера, чтобы управлять списком моделей.</p>
     </div>
 
-    <!-- Tab 3: Voice Input (Windows Win+H, Web Speech, Gemini Audio, Groq Whisper) -->
+    <!-- Tab 3: Voice Input (GigaAM-v4 RNN-T, Groq Whisper, Windows Win+H) -->
     <div id="tab-voice" class="tabPane" role="tabpanel" hidden>
       <div id="voiceOptions" class="voiceOptions" role="radiogroup" aria-label="Источник голосового ввода"></div>
+      <div class="providerCard" id="gigaamCard">
+        <div class="cardTop">
+          <div class="cardTitle"><span class="cardIcon" id="gigaamCardIcon"></span><strong>GigaAM-v4 RNN-T</strong></div>
+          <span class="statePill" id="state-gigaam">Не скачана</span>
+        </div>
+        <p class="cardHint" id="hint-gigaam">Локальная офлайн-модель от Сбера (INT8, ~200 МБ). Точное распознавание RU + EN с пунктуацией без API-ключей.</p>
+        <div class="cardActions" id="actions-gigaam-install">
+          <button id="btn-gigaam-install" class="primaryBtn m3-layer" type="button">Скачать модель (~200 МБ)</button>
+        </div>
+        <p class="cardFeedback" id="gigaamFeedback" hidden></p>
+        <div class="cardActions" id="actions-gigaam-ready" hidden>
+          <button id="btn-gigaam-remove" class="ghostBtn danger m3-layer" type="button">Удалить модель</button>
+        </div>
+      </div>
       <div class="providerCard" id="groqCard">
         <div class="cardTop">
           <div class="cardTitle"><span class="cardIcon" id="groqCardIcon"></span><strong>Groq Whisper</strong></div>

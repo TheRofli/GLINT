@@ -194,11 +194,14 @@ function pageExtractorFn() {
     for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
       try { if (visit(JSON.parse(s.textContent || ''))) break; } catch {}
     }
+    const isHome = !location.pathname || location.pathname === '/' || location.pathname === '/index.html';
+    const hasStrongSignal = Boolean(out.sku || out.mpn || (out.price && (out.name || !isHome)));
+    if (!hasStrongSignal) return null;
     if (!out.image) {
       const og = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
       if (og) out.image = safeImg(og.getAttribute('content') || og.content || '');
     }
-    if (!out.image && src) {
+    if (!out.image && src && !isHome) {
       for (const img of src.querySelectorAll('img')) {
         if ((img.naturalWidth || 0) >= 180 && safeImg(img.currentSrc || img.src)) {
           out.image = safeImg(img.currentSrc || img.src);
@@ -206,7 +209,6 @@ function pageExtractorFn() {
         }
       }
     }
-    if (!out.name && !out.sku && !out.mpn && !out.price && !out.image) return null;
     return out;
   })();
   return {
@@ -643,9 +645,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       });
       if (result?.ok) {
         if (kind === 'type' && act.submit) {
-          await waitForPostActionSettle(tab.id, prevUrl, 4500);
+          await waitForPostActionSettle(tab.id, prevUrl, 4500, 1200);
         } else if (kind === 'click') {
-          await waitForPostActionSettle(tab.id, prevUrl, 2800);
+          await waitForPostActionSettle(tab.id, prevUrl, 2800, 900);
         }
       }
       reply(result || { ok: false, error: 'Действие не выполнилось.' });
@@ -672,7 +674,7 @@ function waitForTabComplete(tabId, timeoutMs = 4000) {
   });
 }
 
-function waitForPostActionSettle(tabId, prevUrl, timeoutMs = 4500) {
+function waitForPostActionSettle(tabId, prevUrl, timeoutMs = 4500, minIdleMs = 900) {
   return new Promise(resolve => {
     let done = false;
     let sawLoad = false;
@@ -696,7 +698,7 @@ function waitForPostActionSettle(tabId, prevUrl, timeoutMs = 4500) {
       if (info.url && info.url !== prevUrl) {
         sawUrl = true;
         clearTimeout(idleTimer);
-        if (!sawLoad) scheduleSettle(1100);
+        if (!sawLoad) scheduleSettle(1300);
       }
       if (info.status === 'loading') {
         sawLoad = true;
@@ -709,7 +711,7 @@ function waitForPostActionSettle(tabId, prevUrl, timeoutMs = 4500) {
     chrome.tabs.onUpdated.addListener(onUpd);
     const idleTimer = setTimeout(() => {
       if (!sawLoad && !sawUrl) finish();
-    }, 900);
+    }, minIdleMs);
     const hardTimer = setTimeout(finish, timeoutMs);
   });
 }
@@ -754,7 +756,8 @@ function domSnapshotFn(goal) {
   const vh = window.innerHeight || 800;
   const vw = window.innerWidth || 1280;
   const sy = window.scrollY || 0;
-  const selector = 'a[href], button, [role="button"], [role="link"], [role="tab"], input, textarea, select, summary, h1, h2, h3, h4';
+  const selector = 'input, textarea, select, [role="searchbox"], [role="combobox"], [contenteditable="true"], a[href], button, [role="button"], [role="link"], [role="tab"], tr[role="row"], [role="listitem"], [role="option"], [role="menuitem"], [data-legacy-thread-id], summary, h1, h2, h3, h4';
+  const inputItems = [];
   const headingItems = [];
   const otherItems = [];
   const seen = new Set();
@@ -762,25 +765,43 @@ function domSnapshotFn(goal) {
   for (const node of document.querySelectorAll(selector)) {
     if (seen.has(node) || isSensitive(node) || !isVisible(node)) continue;
     const r = node.getBoundingClientRect();
-    const tag = node.tagName.toLowerCase();
-    const text = (node.innerText || node.textContent || node.getAttribute('aria-label') || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    const rawTag = node.tagName.toLowerCase();
+    const role = String(node.getAttribute('role') || '').toLowerCase();
+    const isRow = (rawTag === 'tr' && role === 'row') || Boolean(node.getAttribute('data-legacy-thread-id'));
+    const tag = isRow ? 'row' : rawTag;
+    const ariaLabel = String(node.getAttribute('aria-label') || '').trim();
+    const textLimit = isRow ? 110 : 100;
+    const text = (node.innerText || node.textContent || ariaLabel || node.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, textLimit);
     const placeholder = String(node.getAttribute('placeholder') || '').trim().slice(0, 60);
-    const href = tag === 'a' && /^https?:\/\//i.test(node.href || '') ? node.href.slice(0, 220) : '';
-    if (!text && !placeholder && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+    const href = rawTag === 'a' && /^https?:\/\//i.test(node.href || '') ? node.href.slice(0, 220) : '';
+    const isInput = ['input', 'textarea', 'select'].includes(rawTag) || ['searchbox', 'combobox'].includes(role) || node.getAttribute('contenteditable') === 'true';
+    if (isRow && text.length < 4) continue;
+    if (!text && !placeholder && !isInput) continue;
     const inView = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    const isHeading = /^h[1-4]$/.test(tag);
-    const isInteractive = ['a', 'button', 'input', 'textarea', 'select', 'summary'].includes(tag) || ['button', 'link', 'tab'].includes(node.getAttribute('role') || '');
-    const kwScore = matchScore(text + ' ' + placeholder + ' ' + href);
-    const score = kwScore + (isHeading ? 15 : 0) + (inView ? 10 : 0) + (isInteractive ? 5 : 0) + (href && !href.includes('#') ? 2 : 0);
+    const isHeading = /^h[1-4]$/.test(rawTag);
+    const inputType = rawTag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '';
+    const isSearchBox = isInput && (inputType === 'search' || role === 'searchbox' || /поиск|найти|search|искать/i.test(text + ' ' + placeholder + ' ' + ariaLabel));
+    const isInteractive = isInput || isRow || ['a', 'button', 'summary'].includes(rawTag) || ['button', 'link', 'tab', 'listitem', 'option', 'menuitem'].includes(role);
+    const kwScore = matchScore(text + ' ' + placeholder + ' ' + ariaLabel + ' ' + href);
+    const score =
+      kwScore +
+      (isSearchBox ? 140 : 0) +
+      (isRow && kwScore > 0 ? 25 : 0) +
+      (isHeading ? 15 : 0) +
+      (inView ? 10 : 0) +
+      (isInteractive ? 5 : 0) +
+      (href && !href.includes('#') ? 2 : 0);
     seen.add(node);
-    const entry = { node, tag, role: String(node.getAttribute('role') || ''), text, href, inputType: tag === 'input' ? String(node.getAttribute('type') || 'text').toLowerCase() : '', placeholder, inView, y: Math.round(r.top + sy), score };
-    if (isHeading) headingItems.push(entry);
+    const entry = { node, tag, role, text, href, inputType, placeholder, inView, y: Math.round(r.top + sy), score };
+    if (isInput) inputItems.push(entry);
+    else if (isHeading) headingItems.push(entry);
     else otherItems.push(entry);
   }
 
+  inputItems.sort((a, b) => b.score - a.score || a.y - b.y);
   headingItems.sort((a, b) => b.score - a.score || a.y - b.y);
   otherItems.sort((a, b) => b.score - a.score);
-  const chosen = [...headingItems.slice(0, 25), ...otherItems.slice(0, 55)].slice(0, 80);
+  const chosen = [...inputItems.slice(0, 12), ...headingItems.slice(0, 18), ...otherItems.slice(0, 50)].slice(0, 80);
 
   const elements = chosen.map((c, idx) => {
     const id = idx + 1;
@@ -1106,22 +1127,33 @@ function execPageActionFn(act) {
   }
 
   if (kind === 'click') {
+    const isRowTarget = target.tagName === 'TR' || String(target.getAttribute('role') || '').toLowerCase() === 'row';
+    const clickTarget = isRowTarget
+      ? (target.querySelector?.('[data-thread-id], .bog, .y6, a[href], td:nth-child(4), td:nth-child(5)') || target)
+      : target;
+    const fireClick = () => {
+      if (clickTarget.focus) clickTarget.focus({ preventScroll: true });
+      if (isRowTarget && typeof MouseEvent === 'function') {
+        for (const evType of ['mousedown', 'mouseup', 'click']) {
+          clickTarget.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true }));
+        }
+      }
+      if (typeof clickTarget.click === 'function') clickTarget.click();
+    };
     const text = (target.innerText || target.textContent || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const href = target.tagName === 'A' ? (target.href || '') : '';
+    const href = clickTarget.tagName === 'A' ? (clickTarget.href || '') : (target.tagName === 'A' ? (target.href || '') : '');
     if (!allowSpot) {
       try {
-        if (target.focus) target.focus({ preventScroll: true });
-        target.click();
+        fireClick();
         return { ok: true, text, href };
       } catch (e) {
         return { ok: false, error: e?.message || 'Не удалось нажать.' };
       }
     }
     return new Promise(resolve => {
-      showClickCursor(target, () => {
+      showClickCursor(clickTarget, () => {
         try {
-          if (target.focus) target.focus({ preventScroll: true });
-          target.click();
+          fireClick();
           resolve({ ok: true, text, href });
         } catch (e) {
           resolve({ ok: false, error: e?.message || 'Не удалось нажать.' });
