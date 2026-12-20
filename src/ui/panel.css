@@ -630,7 +630,12 @@ input[type="password"] { font-family: var(--font-mono); font-size: 12.5px; }
   max-width: 88%; padding: 11px 16px; border-radius: 22px 22px 6px 22px;
   background: var(--md-primary-container); color: var(--md-on-primary-container);
   white-space: pre-wrap; line-height: 1.44;
+  user-select: text;
 }
+::selection { background: rgba(127, 207, 255, 0.34); color: var(--md-on-surface); }
+:root[data-theme="light"] ::selection { background: rgba(103, 80, 164, 0.24); color: var(--md-on-surface); }
+.question::selection, .question *::selection { background: #7fcfff; color: #002333; }
+:root[data-theme="light"] .question::selection, :root[data-theme="light"] .question *::selection { background: #4f378b; color: #ffffff; }
 .qTools { display: flex; gap: 4px; opacity: 0; transition: opacity 0.14s; }
 .questionWrap:hover .qTools, .questionWrap:focus-within .qTools { opacity: 1; }
 .qTools button { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--md-outline); padding: 2px 7px; border-radius: 999px; }
@@ -838,7 +843,7 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
 
 .agentToggle {
   display: inline-flex; align-items: center; gap: 5px;
-  height: 36px; padding: 0 11px; border-radius: 999px;
+  height: 36px; padding: 0 13px; border-radius: 999px;
   font-size: 12px; font-weight: 700; font-variation-settings: "wght" 700, "wdth" 102;
   color: var(--md-on-surface-var); background: var(--md-surface-highest);
   border: 1px solid transparent; flex: none;

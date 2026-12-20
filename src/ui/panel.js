@@ -143,7 +143,7 @@ newChatTopBtn.append(searchIcon('plus', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
 $('#closeBtn').append(searchIcon('close', 17));
 $('#plusBtn').append(searchIcon('plus', 19));
-agentToggleBtn.append(searchIcon('cursor', 14), document.createTextNode('Агент'));
+agentToggleBtn.textContent = 'Агент';
 $('#voiceBtn').append(searchIcon('mic', 17));
 $('#scrollDownBtn').append(searchIcon('down', 14), document.createTextNode('Вниз'));
 $('#lightboxClose').append(searchIcon('close', 16));
