@@ -87,7 +87,8 @@ let pageContext = null;
 let attached = true;
 let attachByDefault = true;
 let autoSend = true;
-let voiceProvider = 'auto'; // 'auto' | 'openai' | 'gemini' | 'browser'
+let voiceProvider = 'auto'; // 'auto' | 'groq' | 'gemini' | 'windows'
+let nextAskShopping = false;
 let systemDark = true;
 let themeMode = 'dark';
 let isWide = false;
@@ -589,11 +590,10 @@ function renderVoiceOptions() {
   const wrap = $('#voiceOptions');
   wrap.replaceChildren();
   const defs = [
-    ['auto', 'Авто', 'Groq → Gemini → Диктовка Windows (Win+H)', true, 'Авто'],
-    ['windows', 'Диктовка Windows (Win+H)', 'Системное окно Windows (язык = текущая раскладка ПК; закрывается на × в окне). Для автоязыка без окон выбери Groq Whisper.', true, 'Встроен'],
-    ['browser', 'Браузер (Web Speech)', 'Встроенное распознавание речи браузера', true, 'Тест'],
-    ['gemini', 'Gemini 2.5 Flash', 'Аудио через подключённый API-ключ Gemini', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Нет ключа'],
-    ['groq', 'Groq Whisper', 'Быстрый бесплатный whisper-large-v3-turbo (автоязык RU/EN, без окон Windows)', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
+    ['auto', 'Авто', 'Groq (RU/EN автоязык) → Gemini → Диктовка Windows', true, 'Авто'],
+    ['groq', 'Groq Whisper', 'whisper-large-v3-turbo · автоязык RU/EN без окон Windows', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
+    ['gemini', 'Gemini 2.5 Flash', 'Аудио через API-ключ Gemini · автоязык RU/EN', !!providersState.gemini?.connected, providersState.gemini?.connected ? 'Подключён' : 'Нет ключа'],
+    ['windows', 'Диктовка Windows (Win+H)', 'Без ключей, но язык = текущая раскладка ПК; закрывается на ×', true, 'Встроен'],
   ];
   for (const [id, title, sub, enabled, badge] of defs) {
     const btn = el('button', 'voiceOptionCard m3-layer' + (voiceProvider === id ? ' active' : ''));
@@ -1156,6 +1156,114 @@ function finishDraft(complete, usage, elapsedMs) {
   }
 }
 
+function setGroqFeedback(text = '', kind = '') {
+  const box = $('#groqFeedback');
+  if (!box) return;
+  box.textContent = text;
+  box.hidden = !text;
+  box.className = 'cardFeedback' + (kind ? ' ' + kind : '');
+}
+
+function safeCardUrl(url) {
+  return typeof url === 'string' && /^https?:\/\/[^\s<>"]+$/i.test(url.trim()) ? url.trim() : '';
+}
+
+function safeDataThumb(uri) {
+  return typeof uri === 'string' && /^data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/.test(uri) ? uri : '';
+}
+
+function renderProductCards(container, payload) {
+  if (!container || !payload) return;
+  container.replaceChildren();
+  const thumbs = payload.thumbs && typeof payload.thumbs === 'object' ? payload.thumbs : {};
+  const exact = Array.isArray(payload.exact) ? payload.exact : [];
+  const alts = Array.isArray(payload.alternatives) ? payload.alternatives : [];
+  const markets = Array.isArray(payload.marketplaces) ? payload.marketplaces : [];
+  if (!exact.length && !alts.length && !markets.length) return;
+
+  const wrap = el('div', 'vcWrap');
+
+  const makeCard = item => {
+    const href = safeCardUrl(item.url);
+    const card = document.createElement(href ? 'a' : 'div');
+    card.className = 'vcCard' + (item.is_current ? ' current' : '');
+    if (href) {
+      card.href = href;
+      card.target = '_blank';
+      card.rel = 'noopener noreferrer';
+    }
+    const thumbUri = item.thumb_key ? safeDataThumb(thumbs[item.thumb_key]) : '';
+    const thumbWrap = el('div', 'vcThumb' + (thumbUri ? '' : ' vcThumbPlaceholder'));
+    if (thumbUri) {
+      const im = document.createElement('img');
+      im.src = thumbUri;
+      im.alt = item.title || 'Товар';
+      thumbWrap.append(im);
+    } else {
+      thumbWrap.append(searchIcon('tag', 18));
+    }
+
+    const body = el('div', 'vcBody');
+    const top = el('div', 'vcTop');
+    top.append(el('span', 'vcName', item.title || item.store || 'Товар'));
+    if (item.price_text) top.append(el('span', 'vcPrice', item.price_text));
+    body.append(top);
+    if (item.specs) body.append(el('div', 'vcSpecs', item.specs));
+
+    const foot = el('div', 'vcFoot');
+    if (item.store) foot.append(el('span', 'vcStore', item.store));
+    if (item.is_current) foot.append(el('span', 'vcTagCur', 'Текущий'));
+    if (item.savings_text) foot.append(el('span', 'vcSave', item.savings_text));
+    body.append(foot);
+
+    card.append(thumbWrap, body);
+    if (href) card.append(el('span', 'vcArrow', '↗'));
+    return card;
+  };
+
+  if (exact.length) {
+    const sec = el('div', 'vcSection');
+    const head = el('div', 'vcHead');
+    const titleRow = el('div', 'vcTitleRow');
+    titleRow.append(searchIcon('tag', 14), document.createTextNode('Этот же товар в магазинах'));
+    head.append(titleRow);
+    const bestSave = exact.find(o => o.savings_text)?.savings_text;
+    head.append(el('span', 'vcBadge' + (bestSave ? ' save' : ''), bestSave || `${exact.length} предл.`));
+    const list = el('div', 'vcList');
+    exact.forEach(item => list.append(makeCard(item)));
+    sec.append(head, list);
+    wrap.append(sec);
+  }
+
+  if (alts.length) {
+    const sec = el('div', 'vcSection');
+    const head = el('div', 'vcHead');
+    const titleRow = el('div', 'vcTitleRow');
+    titleRow.append(searchIcon('globe', 14), document.createTextNode('Альтернативы того же класса'));
+    head.append(titleRow, el('span', 'vcBadge', `${alts.length} мод.`));
+    const list = el('div', 'vcList');
+    alts.forEach(item => list.append(makeCard(item)));
+    sec.append(head, list);
+    wrap.append(sec);
+  }
+
+  if (markets.length) {
+    const mRow = el('div', 'vcMarkets');
+    for (const m of markets) {
+      const href = safeCardUrl(m.url);
+      if (!href) continue;
+      const chip = el('a', 'vcMarketChip m3-layer', `${m.label} ↗`);
+      chip.href = href;
+      chip.target = '_blank';
+      chip.rel = 'noopener noreferrer';
+      mRow.append(chip);
+    }
+    if (mRow.childElementCount) wrap.append(mRow);
+  }
+
+  container.append(wrap);
+}
+
 function ask() {
   const st = getCurrentProviderState();
   const { model, effort } = getModelAndEffortFor(activeProvider);
@@ -1176,11 +1284,12 @@ function ask() {
   thinkingBox.append(thinkingSummary, thinkingBody);
   thinkingBox.hidden = true;
 
+  const cardsHost = el('div', 'vcHost');
   const answer = el('div', 'answer');
-  threadEl.append(meta, thinkingBox, answer);
+  threadEl.append(meta, thinkingBox, cardsHost, answer);
 
   const startedAt = performance.now();
-  draft = { meta, teleEl, thinkingBox, thinkingBody, thinkingText: '', answer, text: '', startedAt };
+  draft = { meta, teleEl, thinkingBox, thinkingBody, thinkingText: '', cardsHost, cards: null, answer, text: '', startedAt };
   stopElapsedTick();
   tickTimer = setInterval(() => {
     if (!draft) return stopElapsedTick();
@@ -1190,6 +1299,18 @@ function ask() {
   const packet = { provider: activeProvider, connection: st.connection, model: model.id, effort, input: [...history, { role: 'user', content: pending }] };
   const sys = buildSystemPrompt();
   if (sys) packet.system = sys;
+  const isShopping = nextAskShopping || (attached && panelMode === 'page' && /(?:найд[иё]|поищ|дешевл|выгодн|где купить|сравни цен|cheaper|best price)/i.test(pending));
+  nextAskShopping = false;
+  if (isShopping && pageContext) {
+    packet.shopping = true;
+    packet.page_product = {
+      title: pageContext.title || '',
+      url: pageContext.url || '',
+      domain: pageContext.domain || '',
+      excerpt: (pageContext.excerpt || '').slice(0, 2600),
+      ...(pageContext.product || {}),
+    };
+  }
   if (attachedImages.length) {
     packet.images = attachedImages.map(({ mime, data }) => ({ mime, data }));
     attachedImages = [];
@@ -1208,7 +1329,7 @@ function submit() {
   const st = getCurrentProviderState();
   const hasContent = !!inputEl.value.trim() || attachedImages.length > 0 || attachedFiles.length > 0;
   if (!st.connected || busy || pending || !hasContent) return;
-  if (winDictating) stopWinDictateVisual();
+  stopWinDictateVisual();
   closePopovers();
   if (currentView !== 'chat') setView('chat');
   const noteParts = [];
@@ -1272,6 +1393,11 @@ function fail(code) {
   const text = isVoiceAuth
     ? 'Ключ Groq Whisper недействителен или не сохранён. Введи ключ gsk_… в Настройках → Голос.'
     : (REASONS[code] || REASONS.internal);
+  if (lastOp === 'voice_config') {
+    const gb = $('#btn-groq-connect');
+    if (gb) { gb.disabled = false; gb.textContent = 'Подключить'; }
+    setGroqFeedback(text, 'error');
+  }
   busy = '';
   inputEl.hidden = false;
   composerWave.hidden = true;
@@ -1397,6 +1523,16 @@ function run(op, data = {}) {
     });
     port.onMessage.addListener(msg => {
       if (wire !== port) return;
+      if (msg.type === 'stage') {
+        setStatus(true, msg.text || '');
+        return;
+      }
+      if (msg.type === 'cards' && draft?.cardsHost) {
+        draft.cards = msg;
+        renderProductCards(draft.cardsHost, msg);
+        scrollBottom();
+        return;
+      }
       if (msg.type === 'thinking' && draft) {
         draft.thinkingBox.hidden = false;
         if (msg.text) {
@@ -1426,6 +1562,8 @@ function run(op, data = {}) {
         return;
       }
       if (msg.type === 'voice_ready') {
+        const gb = $('#btn-groq-connect');
+        if (gb) { gb.disabled = false; gb.textContent = 'Подключить'; }
         applyProvidersPayload({ voice: msg.voice });
         if (msg.voice?.groq_connected && voiceProvider !== 'groq') {
           voiceProvider = 'groq';
@@ -1435,6 +1573,7 @@ function run(op, data = {}) {
           chrome.storage.local.set({ voiceProvider }).catch(() => {});
         }
         $('#input-groq-key').value = '';
+        setGroqFeedback(msg.voice?.groq_connected ? 'Подключён и выбран для голосового ввода (RU/EN).' : '', msg.voice?.groq_connected ? 'ok' : '');
         updateGroqUi();
         if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
         syncControls();
@@ -1486,16 +1625,13 @@ function hidePanel() {
   try { source?.postMessage({ type: 'hide' }); } catch {}
 }
 
-// Voice Input: auto (Groq -> Gemini -> Windows Win+H), Windows Win+H, Web Speech, Gemini, Groq
+// Voice Input: auto (Groq -> Gemini -> Windows Win+H), Groq Whisper, Gemini, Windows Win+H
 function resolveVoiceProvider() {
-  if (voiceProvider === 'windows' || voiceProvider === 'browser') return voiceProvider;
+  if (voiceProvider === 'windows') return 'windows';
   if (voiceProvider === 'groq' && voiceState.groq_connected) return 'groq';
   if (voiceProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
-  if (voiceProvider === 'auto') {
-    if (voiceState.groq_connected) return 'groq';
-    if (providersState.gemini?.connected) return 'gemini';
-    return 'windows';
-  }
+  if (voiceState.groq_connected) return 'groq';
+  if (providersState.gemini?.connected) return 'gemini';
   return 'windows';
 }
 
@@ -1573,49 +1709,11 @@ async function startVoiceViaProvider(provider) {
   mediaRecorder.start(250);
 }
 
-function startBrowserSpeech() {
-  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Speech) {
-    notice('Web Speech недоступен', 'Этот браузер не отдаёт SpeechRecognition — переключись на диктовку Windows (Win+H).', [
-      ['Win+H', startWindowsDictation, 'mic', true],
-    ]);
-    return;
-  }
-  const baseText = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
-  recognition = new Speech();
-  recognition.lang = 'ru-RU';
-  recognition.interimResults = true;
-  recognition.continuous = false;
-  recognition.onresult = ev => {
-    let text = '';
-    for (let i = 0; i < ev.results.length; i++) text += ev.results[i][0].transcript;
-    inputEl.value = baseText + text;
-    resizeInput();
-    syncControls();
-  };
-  recognition.onerror = ev => {
-    stopVoice();
-    const err = ev?.error || 'unknown';
-    if (err === 'no-speech' || err === 'aborted') return;
-    notice('Ошибка Web Speech', `Браузер вернул «${err}». Попробуй диктовку Windows (Win+H) или Groq Whisper.`, [
-      ['Win+H', startWindowsDictation, 'mic', true],
-      ['Голос', () => setView('settings', 'voice'), 'sliders', false],
-    ]);
-  };
-  recognition.onend = () => stopVoice();
-  recording = true;
-  voiceBtn.classList.add('recording');
-  voiceBtn.setAttribute('aria-pressed', 'true');
-  voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  try { recognition.start(); } catch { stopVoice(); startWindowsDictation(); }
-}
-
 function toggleVoice() {
   if (recording) return stopVoice();
   if (busy) return;
   const vp = resolveVoiceProvider();
   if (vp === 'windows') startWindowsDictation();
-  else if (vp === 'browser') startBrowserSpeech();
   else startVoiceViaProvider(vp);
 }
 
@@ -1652,7 +1750,8 @@ async function loadPrefs() {
     if (p.themeMode && ['auto', 'dark', 'light'].includes(p.themeMode)) themeMode = p.themeMode;
     if (typeof p.autoSend === 'boolean') autoSend = p.autoSend;
     if (typeof p.attachByDefault === 'boolean') attachByDefault = p.attachByDefault;
-    if (['auto', 'windows', 'browser', 'gemini', 'groq'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
+    if (['auto', 'windows', 'gemini', 'groq'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
+    else voiceProvider = 'auto';
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
     if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
     if (panelMode !== 'search' && p.activeSession && Array.isArray(p.activeSession.history) && p.activeSession.history.length) {
@@ -1734,6 +1833,28 @@ async function connectToHost() {
       try { source?.postMessage({ type: 'getContext' }); } catch {}
     } else if (msg.type === 'context') {
       applyContextMsg(msg);
+    } else if (msg.type === 'runSearch' && msg.term) {
+      setView('chat');
+      pinnedTabId = null;
+      attached = true;
+      panelMode = 'search';
+      searchTerm = msg.term;
+      searchEngine = msg.engine || 'google';
+      pageResults = Array.isArray(msg.results) ? msg.results : [];
+      if (typeof msg.dark === 'boolean') systemDark = msg.dark;
+      applyTheme();
+      updateAttachUi();
+      renderGreetingAndSuggestions();
+      if (autoSend && anyConnected() && !busy && !pending) {
+        pending = msg.term;
+        addUserBubble(msg.term, history.length);
+        ask();
+      } else {
+        inputEl.value = msg.term;
+        resizeInput();
+        syncControls();
+        inputEl.focus({ preventScroll: true });
+      }
     } else if (msg.type === 'closeSelf') {
       window.close();
     } else if (msg.type === 'tabsList') {
@@ -1887,7 +2008,8 @@ $('#plusCheaper').addEventListener('click', () => {
   if (!anyConnected()) { openModelPopover('providers'); return; }
   attached = true;
   updateAttachUi();
-  inputEl.value = 'Найди этот товар или похожие варианты дешевле. Определи название и цену со страницы, предложи более выгодные альтернативы и оформи компактную Markdown-таблицу с прямыми кликабельными ссылками для поиска цены (Яндекс Маркет, Ozon, Wildberries, Google Покупки или профильные площадки для цифровых товаров).';
+  nextAskShopping = true;
+  inputEl.value = 'Найди этот товар дешевле, а ниже предложи равноценные альтернативы не хуже по характеристикам.';
   submit();
 });
 $('#plusAttach').addEventListener('click', () => {
@@ -1978,7 +2100,11 @@ $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provid
 
 $('#btn-groq-connect').addEventListener('click', () => {
   const k = $('#input-groq-key').value.trim();
-  if (!k) return fail('auth_key');
+  if (!k) { setGroqFeedback('Вставь ключ Groq (gsk_…).', 'error'); return; }
+  const btn = $('#btn-groq-connect');
+  btn.disabled = true;
+  btn.textContent = 'Проверяю…';
+  setGroqFeedback('Проверяю ключ на api.groq.com…');
   run('voice_config', { action: 'connect_groq', api_key: k });
 });
 $('#btn-groq-disconnect').addEventListener('click', () => run('voice_config', { action: 'disconnect_groq' }));

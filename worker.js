@@ -9,6 +9,7 @@ const VALID_MODES = ['sidepanel', 'overlay', 'window'];
 let displayMode = 'sidepanel';
 let panelOpen = false;
 let dockWindowId = null;
+let pendingSearch = null;
 let stateLoaded = false;
 let contextTimer = 0;
 const standalonePorts = new Set();
@@ -153,6 +154,61 @@ function pageExtractorFn() {
       links.push({ text, url: href });
     }
   }
+  const product = (() => {
+    const out = { name: '', sku: '', mpn: '', brand: '', price: '', currency: '', image: '' };
+    const safeImg = u => (typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim().slice(0, 500) : '');
+    const pickImg = v => {
+      if (!v) return '';
+      if (typeof v === 'string') return safeImg(v);
+      if (Array.isArray(v)) {
+        for (const x of v) { const s = pickImg(x); if (s) return s; }
+      } else if (typeof v === 'object' && v.url) {
+        return safeImg(v.url);
+      }
+      return '';
+    };
+    const visit = node => {
+      if (!node || typeof node !== 'object') return false;
+      if (Array.isArray(node)) {
+        for (const item of node) { if (visit(item)) return true; }
+        return false;
+      }
+      if (node['@graph']) { if (visit(node['@graph'])) return true; }
+      const rawType = node['@type'];
+      const isProd = rawType === 'Product' || (Array.isArray(rawType) && rawType.includes('Product'));
+      if (!isProd) return false;
+      if (typeof node.name === 'string') out.name = node.name.trim().slice(0, 200);
+      if (node.sku) out.sku = String(node.sku).trim().slice(0, 80);
+      if (node.mpn) out.mpn = String(node.mpn).trim().slice(0, 80);
+      if (typeof node.brand === 'string') out.brand = node.brand.trim().slice(0, 80);
+      else if (node.brand && typeof node.brand.name === 'string') out.brand = node.brand.name.trim().slice(0, 80);
+      if (!out.image) out.image = pickImg(node.image);
+      const offers = Array.isArray(node.offers) ? node.offers[0] : node.offers;
+      if (offers && typeof offers === 'object') {
+        const p = offers.price ?? offers.lowPrice ?? '';
+        if (p !== '' && p !== null) out.price = String(p).trim().slice(0, 40);
+        if (offers.priceCurrency) out.currency = String(offers.priceCurrency).trim().slice(0, 12);
+      }
+      return true;
+    };
+    for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try { if (visit(JSON.parse(s.textContent || ''))) break; } catch {}
+    }
+    if (!out.image) {
+      const og = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
+      if (og) out.image = safeImg(og.getAttribute('content') || og.content || '');
+    }
+    if (!out.image && src) {
+      for (const img of src.querySelectorAll('img')) {
+        if ((img.naturalWidth || 0) >= 180 && safeImg(img.currentSrc || img.src)) {
+          out.image = safeImg(img.currentSrc || img.src);
+          break;
+        }
+      }
+    }
+    if (!out.name && !out.sku && !out.mpn && !out.price && !out.image) return null;
+    return out;
+  })();
   return {
     mode: 'page',
     term: '',
@@ -167,6 +223,7 @@ function pageExtractorFn() {
       selection,
       excerpt,
       links,
+      product,
     },
   };
 }
@@ -361,6 +418,10 @@ chrome.runtime.onConnect.addListener(port => {
         wide: Number(s.panelWidth) > 560,
         hostKind: isSide ? 'sidepanel' : 'window',
       });
+      if (pendingSearch) {
+        port.postMessage(pendingSearch);
+        pendingSearch = null;
+      }
     } catch {}
   })();
 });
@@ -382,6 +443,49 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message?.type === 'glint-switch-mode' && VALID_MODES.includes(message.mode)) {
     setDisplayMode(message.mode);
+    return;
+  }
+  if (message?.type === 'glint-open-search') {
+    const payload = {
+      type: 'runSearch',
+      term: String(message.term || '').trim(),
+      engine: message.engine === 'google' ? 'google' : 'yandex',
+      results: Array.isArray(message.results) ? message.results : [],
+      dark: !!message.dark,
+    };
+    if (displayMode === 'sidepanel' && chrome.sidePanel?.open) {
+      if (sidePanelPorts.size > 0) {
+        for (const port of sidePanelPorts) {
+          try { port.postMessage(payload); } catch {}
+        }
+        reply({ handled: true });
+        return;
+      }
+      pendingSearch = payload;
+      try {
+        chrome.sidePanel.open({ windowId: sender.tab?.windowId }).catch(() => {
+          pendingSearch = null;
+        });
+        reply({ handled: true });
+      } catch {
+        pendingSearch = null;
+        reply({ handled: false });
+      }
+      return;
+    }
+    if (displayMode === 'window') {
+      if (standalonePorts.size > 0) {
+        for (const port of standalonePorts) {
+          try { port.postMessage(payload); } catch {}
+        }
+      } else {
+        pendingSearch = payload;
+        toggleDockWindow(sender.tab);
+      }
+      reply({ handled: true });
+      return;
+    }
+    reply({ handled: false });
     return;
   }
   if (message?.type === 'glint-get-context') {

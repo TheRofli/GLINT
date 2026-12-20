@@ -84,6 +84,61 @@
         links.push({ text, url: href });
       }
     }
+    const product = (() => {
+      const out = { name: '', sku: '', mpn: '', brand: '', price: '', currency: '', image: '' };
+      const safeImg = u => (typeof u === 'string' && /^https?:\/\//i.test(u.trim()) ? u.trim().slice(0, 500) : '');
+      const pickImg = v => {
+        if (!v) return '';
+        if (typeof v === 'string') return safeImg(v);
+        if (Array.isArray(v)) {
+          for (const x of v) { const s = pickImg(x); if (s) return s; }
+        } else if (typeof v === 'object' && v.url) {
+          return safeImg(v.url);
+        }
+        return '';
+      };
+      const visit = node => {
+        if (!node || typeof node !== 'object') return false;
+        if (Array.isArray(node)) {
+          for (const item of node) { if (visit(item)) return true; }
+          return false;
+        }
+        if (node['@graph']) { if (visit(node['@graph'])) return true; }
+        const rawType = node['@type'];
+        const isProd = rawType === 'Product' || (Array.isArray(rawType) && rawType.includes('Product'));
+        if (!isProd) return false;
+        if (typeof node.name === 'string') out.name = node.name.trim().slice(0, 200);
+        if (node.sku) out.sku = String(node.sku).trim().slice(0, 80);
+        if (node.mpn) out.mpn = String(node.mpn).trim().slice(0, 80);
+        if (typeof node.brand === 'string') out.brand = node.brand.trim().slice(0, 80);
+        else if (node.brand && typeof node.brand.name === 'string') out.brand = node.brand.name.trim().slice(0, 80);
+        if (!out.image) out.image = pickImg(node.image);
+        const offers = Array.isArray(node.offers) ? node.offers[0] : node.offers;
+        if (offers && typeof offers === 'object') {
+          const p = offers.price ?? offers.lowPrice ?? '';
+          if (p !== '' && p !== null) out.price = String(p).trim().slice(0, 40);
+          if (offers.priceCurrency) out.currency = String(offers.priceCurrency).trim().slice(0, 12);
+        }
+        return true;
+      };
+      for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+        try { if (visit(JSON.parse(s.textContent || ''))) break; } catch {}
+      }
+      if (!out.image) {
+        const og = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
+        if (og) out.image = safeImg(og.getAttribute('content') || og.content || '');
+      }
+      if (!out.image && source) {
+        for (const img of source.querySelectorAll('img')) {
+          if ((img.naturalWidth || 0) >= 180 && safeImg(img.currentSrc || img.src)) {
+            out.image = safeImg(img.currentSrc || img.src);
+            break;
+          }
+        }
+      }
+      if (!out.name && !out.sku && !out.mpn && !out.price && !out.image) return null;
+      return out;
+    })();
     return {
       mode: 'page',
       title: (document.title || '').trim().slice(0, 180),
@@ -92,6 +147,7 @@
       selection,
       excerpt,
       links,
+      product,
     };
   }
 
@@ -172,10 +228,22 @@
   let current = null;
   let previousQuery = query();
   let savedWidth = DEFAULT_WIDTH;
+  let displayMode = 'sidepanel';
 
-  chrome.storage.local.get(['panelWidth']).then(res => {
+  chrome.storage.local.get(['panelWidth', 'displayMode']).then(res => {
     if (res && res.panelWidth) savedWidth = clampWidth(res.panelWidth);
+    if (res && ['sidepanel', 'overlay', 'window'].includes(res.displayMode)) displayMode = res.displayMode;
   }).catch(() => {});
+
+  chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area !== 'local') return;
+    if (changes.displayMode && ['sidepanel', 'overlay', 'window'].includes(changes.displayMode.newValue)) {
+      displayMode = changes.displayMode.newValue;
+    }
+    if (changes.panelWidth && changes.panelWidth.newValue) {
+      savedWidth = clampWidth(changes.panelWidth.newValue);
+    }
+  });
 
   function findNeighbour() {
     const ai = /^(режим ии|ai mode|алиса(?: ai| аи)?|alice ai|нейро)$/i;
@@ -487,11 +555,29 @@
     });
   });
 
+  function openSearchOrToggle() {
+    if (displayMode !== 'overlay' && isSearchPage()) {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'glint-open-search',
+          term: query(),
+          engine: google ? 'google' : 'yandex',
+          results: extractResults(),
+          dark: isDark(),
+        }, res => {
+          if (chrome.runtime.lastError || !res?.handled) togglePanel();
+        });
+        return;
+      } catch {}
+    }
+    togglePanel();
+  }
+
   button.addEventListener('click', event => {
     if (!event.isTrusted) return;
     event.preventDefault();
     event.stopPropagation();
-    togglePanel();
+    openSearchOrToggle();
   });
 
   // Fallback hotkey in case browser command isn't bound yet.
@@ -499,7 +585,7 @@
     if (!e.isTrusted || e.defaultPrevented) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') {
       e.preventDefault();
-      togglePanel();
+      openSearchOrToggle();
     } else if (e.key === 'Escape' && current && current.open) {
       hidePanel();
     }

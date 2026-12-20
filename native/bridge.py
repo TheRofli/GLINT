@@ -7,6 +7,7 @@ import base64
 import ctypes
 import hashlib
 import hmac
+import html as html_lib
 import io
 import json
 import os
@@ -20,10 +21,11 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote_plus, urlencode, urlparse, urlsplit
 
 import requests
 
@@ -75,7 +77,13 @@ NET.trust_env = False  # Never read credentials from netrc.
 NET.headers['User-Agent'] = 'GlintPanel/1.0'
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_PAYLOAD = 2_000_000
-MAX_SYSTEM_CHARS = 12_000
+MAX_SYSTEM_CHARS = 18_000
+BROWSER_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept-Language': 'ru-RU,ru;q=0.9,en-AU;q=0.8,en;q=0.7',
+}
+MAX_THUMB_BYTES = 180_000
+MAX_THUMBS_JSON_BYTES = 600_000
 
 
 class Problem(Exception):
@@ -1326,7 +1334,7 @@ def handle_voice_config(msg):
             GROQ_API + '/models',
             headers={'Authorization': 'Bearer ' + api_key},
             allow_redirects=False,
-            timeout=(10, 20),
+            timeout=(6, 10),
         ) as r:
             if r.status_code in (401, 403):
                 raise Problem('auth_key')
@@ -1449,6 +1457,720 @@ def handle_logout(msg):
         signout_provider(vault, provider, msg.get('connection'))
 
 
+def _safe_http_url(url):
+    u = str(url or '').strip()
+    return u if re.match(r'^https?://[^\s<>"]+$', u, re.I) else ''
+
+
+def _parse_price_num(raw):
+    if raw is None or raw == '':
+        return None
+    if isinstance(raw, (int, float)):
+        return float(raw) if raw > 0 else None
+    s = str(raw).replace('\xa0', ' ').replace(' ', '').strip()
+    m = re.search(r'(\d+(?:[.,]\d{1,2})?)', s)
+    if not m:
+        return None
+    try:
+        val = float(m.group(1).replace(',', '.'))
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _fmt_price(amount, currency):
+    if amount is None or amount <= 0:
+        return ''
+    cur = (currency or '').upper()
+    if cur == 'RUB':
+        return f'{int(round(amount)):,}'.replace(',', ' ') + ' ₽'
+    if cur == 'AUD':
+        return f'${amount:,.0f} AUD' if float(amount).is_integer() else f'${amount:,.2f} AUD'
+    if cur == 'USD':
+        return f'${amount:,.0f}' if float(amount).is_integer() else f'${amount:,.2f}'
+    if cur == 'EUR':
+        return f'€{amount:,.0f}' if float(amount).is_integer() else f'€{amount:,.2f}'
+    return f'{amount:,.2f} {cur}'.strip()
+
+
+def _fmt_savings(offer_price, current_price, currency):
+    if not offer_price or not current_price or offer_price >= current_price:
+        return ''
+    diff = current_price - offer_price
+    pct = int(round((diff / current_price) * 100))
+    if pct < 1:
+        return ''
+    return f'−{_fmt_price(diff, currency)} (−{pct}%)'
+
+
+def _strip_noise_query(text):
+    s = re.sub(r'\([^)]*\)', ' ', str(text or ''))
+    s = re.sub(r'\b(?:купить|цена|цены|в москве|в россии|интернет-магазин|доставка|eac|ростест|оригинал|новый|price|buy|australia|au|in stock)\b', ' ', s, flags=re.I)
+    s = re.sub(r'[|•—–/]+', ' ', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    return s[:90]
+
+
+def detect_product_info(page_product):
+    """Deterministically normalize product metadata, currency, SKU, and region."""
+    pp = page_product if isinstance(page_product, dict) else {}
+    title = str(pp.get('name') or pp.get('title') or '').strip()
+    url = _safe_http_url(pp.get('url'))
+    domain = str(pp.get('domain') or '').strip().lower()
+    if not domain and url:
+        try:
+            domain = urlparse(url).hostname.lower().removeprefix('www.')
+        except Exception:
+            domain = ''
+    excerpt = str(pp.get('excerpt') or '')
+    sku = str(pp.get('mpn') or pp.get('sku') or '').strip()
+    if not sku:
+        # Look for common hardware/electronics part numbers like MZ-V9P1T0BW, LNS100-2TRB, WDS100T2X0E
+        for src in (title, excerpt[:1200]):
+            m = re.search(r'\b([A-Z]{2,}[A-Z0-9]*-[A-Z0-9]{2,}[A-Z0-9-]*|[A-Z]{2,}\d{3,}[A-Z0-9]{2,})\b', src)
+            if m and len(m.group(1)) >= 6:
+                sku = m.group(1)
+                break
+    # Skip purely numeric internal shop codes if a better MPN exists in title
+    if sku and sku.isdigit():
+        m = re.search(r'\b([A-Z]{2,}[A-Z0-9]*-[A-Z0-9]{2,}[A-Z0-9-]*)\b', title)
+        if m:
+            sku = m.group(1)
+
+    price = _parse_price_num(pp.get('price'))
+    currency = str(pp.get('currency') or '').strip().upper()
+    combined = f'{title} {excerpt[:1400]}'
+    if price is None:
+        m_rub = re.search(r'(\d[\d\s\xa0]{2,9})\s*(?:₽|руб\.?)', combined, re.I)
+        m_aud = re.search(r'(?:AUD\s*\$?|\$)\s*(\d[\d,]*(?:\.\d{1,2})?)', combined, re.I)
+        if m_rub:
+            price = _parse_price_num(m_rub.group(1))
+            if not currency:
+                currency = 'RUB'
+        elif m_aud:
+            price = _parse_price_num(m_aud.group(1))
+
+    au_hosts = ('ple.com.au', 'scorptec.com.au', 'pccasegear.com', 'umart.com.au', 'msy.com.au', 'mwave.com.au', 'centrecom.com.au', 'jw.com.au', 'cplonline.com.au')
+    if domain.endswith('.au') or any(h in domain for h in au_hosts) or currency == 'AUD':
+        region = 'AU'
+        if not currency:
+            currency = 'AUD'
+    elif domain.endswith(('.ru', '.su', '.рф')) or currency == 'RUB' or re.search(r'[₽]|руб', combined, re.I):
+        region = 'RU'
+        if not currency:
+            currency = 'RUB'
+    else:
+        region = 'GLOBAL'
+        if not currency:
+            currency = 'USD'
+
+    short_query = _strip_noise_query(re.sub(r'^.*?(?:[-—|:]\s*)', '', title) if False else title)
+    if domain and short_query.lower().endswith(domain.split('.')[0]):
+        short_query = short_query[: -len(domain.split('.')[0])].strip(' -—|')
+
+    return {
+        'exact_name': title[:160],
+        'sku': sku[:60],
+        'short_query': short_query[:80],
+        'price': price,
+        'currency': currency,
+        'region': region,
+        'domain': domain,
+        'url': url,
+        'page_image_url': _safe_http_url(pp.get('image')),
+        'key_specs': '',
+        'alt_queries': [],
+    }
+
+
+def _extract_json_obj(text):
+    s = str(text or '').strip()
+    m = re.search(r'\{.*\}', s, re.S)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def extract_shopping_plan_llm(base_info, excerpt, vault, active_provider, active_creds, active_model):
+    """Extract clean SKU, key specs, and strictly same-tier-or-better competitors as JSON."""
+    prompt = (
+        'Ты эксперт по товарам и ценам. Проанализируй карточку товара и верни ТОЛЬКО валидный JSON без пояснений:\n'
+        '{"exact_name":"точное название модели и объём","sku":"точный MPN/артикул производителя или пусто",'
+        '"short_query":"короткий поисковый запрос 2-5 слов","price":число_или_null,'
+        '"currency":"RUB|AUD|USD|EUR","region":"RU|AU|GLOBAL",'
+        '"key_specs":"кратко ключевые характеристики (интерфейс, скорости, объём)",'
+        '"alt_queries":[{"name":"название конкурента и объём","q":"короткий запрос 2-4 слова для каталога","specs":"почему не хуже по характеристикам"}]}\n'
+        'Правила для alt_queries (3–4 шт):\n'
+        '- Только товары ТОГО ЖЕ или БОЛЕЕ ВЫСОКОГО класса производительности (например, для Samsung 990 PRO PCIe 4.0 ~7450/6900 MB/s с DRAM предлагай WD Black SN850X, Kingston KC3000, Crucial T500 — НИКОГДА медленный PCIe 3.0 или бюджет без DRAM; для 2TB SATA 2.5 SSD предлагай 2TB SATA 2.5 SSD, а не 1TB).\n'
+        '- Поле q — короткое название модели без лишних слов (например: "WD SN850X", "KC3000", "Crucial T500").\n\n'
+        f'Метаданные: {json.dumps({k: base_info[k] for k in ("exact_name", "sku", "price", "currency", "region", "domain")}, ensure_ascii=False)}\n'
+        f'Фрагмент страницы:\n{str(excerpt or "")[:1800]}'
+    )
+    raw_text = ''
+    # 1) Fast path: Groq LLM (~0.5s) if user already connected Groq key
+    groq_key = (vault.get('voice') or {}).get('groq_api_key', '')
+    if groq_key:
+        for gmodel in ('qwen/qwen3.8-27b', 'openai/gpt-oss-20b'):
+            try:
+                with NET.post(
+                    GROQ_API + '/chat/completions',
+                    headers={'Authorization': 'Bearer ' + groq_key},
+                    json={'model': gmodel, 'messages': [{'role': 'user', 'content': prompt}], 'temperature': 0, 'max_tokens': 2200},
+                    allow_redirects=False,
+                    timeout=(6, 12),
+                ) as r:
+                    if r.status_code == 200:
+                        raw_text = str(((r.json().get('choices') or [{}])[0].get('message') or {}).get('content') or '')
+                        if raw_text:
+                            break
+            except requests.RequestException:
+                continue
+
+    # 2) Fallback: active connected provider (non-streaming, fast effort)
+    if not raw_text and active_provider and active_creds:
+        try:
+            if active_provider == 'openai':
+                body = {'model': active_model or 'gpt-6.2-sol', 'input': [{'role': 'user', 'content': prompt}], 'store': False}
+                with NET.post(API + '/responses', json=body, headers=access(active_creds), allow_redirects=False, timeout=(8, 18)) as r:
+                    if r.status_code == 200:
+                        data = r.json()
+                        raw_text = str(data.get('output_text') or '')
+                        if not raw_text:
+                            parts = []
+                            for item in data.get('output') or []:
+                                for part in (item.get('content') or []) if isinstance(item, dict) else []:
+                                    if isinstance(part, dict) and part.get('type') in ('output_text', 'text') and part.get('text'):
+                                        parts.append(str(part['text']))
+                            raw_text = '\n'.join(parts)
+            elif active_provider == 'gemini':
+                gm = active_model if active_model and re.match(r'^[A-Za-z0-9._-]+$', active_model) else 'gemini-2.5-flash'
+                with NET.post(
+                    f'{GEMINI_API}/models/{gm}:generateContent',
+                    json={'contents': [{'role': 'user', 'parts': [{'text': prompt}]}]},
+                    headers={'x-goog-api-key': active_creds['api_key'], 'Content-Type': 'application/json'},
+                    allow_redirects=False,
+                    timeout=(8, 18),
+                ) as r:
+                    if r.status_code == 200:
+                        parts = []
+                        for cand in r.json().get('candidates') or []:
+                            for part in (cand.get('content') or {}).get('parts') or []:
+                                if part.get('text'):
+                                    parts.append(str(part['text']))
+                        raw_text = '\n'.join(parts)
+            elif active_provider == 'anthropic':
+                with NET.post(
+                    ANTHROPIC_API + '/messages',
+                    json={'model': active_model or 'claude-sonnet-4-6', 'max_tokens': 700, 'messages': [{'role': 'user', 'content': prompt}]},
+                    headers=anthropic_headers(active_creds, stream=False),
+                    allow_redirects=False,
+                    timeout=(8, 18),
+                ) as r:
+                    if r.status_code == 200:
+                        parts = [str(b.get('text') or '') for b in (r.json().get('content') or []) if isinstance(b, dict) and b.get('type') == 'text']
+                        raw_text = '\n'.join(parts)
+            elif active_provider == 'gigachat':
+                with NET.post(
+                    GIGACHAT_API + '/chat/completions',
+                    json={'model': active_model or 'GigaChat', 'messages': [{'role': 'user', 'content': prompt}]},
+                    headers=access(active_creds),
+                    verify=not bool(active_creds.get('insecure_tls', False)),
+                    allow_redirects=False,
+                    timeout=(8, 18),
+                ) as r:
+                    if r.status_code == 200:
+                        raw_text = str(((r.json().get('choices') or [{}])[0].get('message') or {}).get('content') or '')
+        except requests.RequestException:
+            pass
+
+    parsed = _extract_json_obj(raw_text)
+    if not parsed:
+        return base_info
+
+    plan = dict(base_info)
+    if isinstance(parsed.get('exact_name'), str) and parsed['exact_name'].strip():
+        plan['exact_name'] = parsed['exact_name'].strip()[:160]
+    if isinstance(parsed.get('sku'), str) and parsed['sku'].strip() and len(parsed['sku'].strip()) >= 4:
+        plan['sku'] = parsed['sku'].strip()[:60]
+    if isinstance(parsed.get('short_query'), str) and parsed['short_query'].strip():
+        plan['short_query'] = _strip_noise_query(parsed['short_query'])[:80]
+    if plan['price'] is None:
+        p = _parse_price_num(parsed.get('price'))
+        if p is not None:
+            plan['price'] = p
+    if str(parsed.get('currency') or '').upper() in ('RUB', 'AUD', 'USD', 'EUR') and not base_info.get('currency'):
+        plan['currency'] = str(parsed['currency']).upper()
+    if str(parsed.get('region') or '').upper() in ('RU', 'AU', 'GLOBAL') and base_info.get('region') == 'GLOBAL':
+        plan['region'] = str(parsed['region']).upper()
+    if isinstance(parsed.get('key_specs'), str):
+        plan['key_specs'] = parsed['key_specs'].strip()[:220]
+    alts = []
+    for item in parsed.get('alt_queries') or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get('name') or '').strip()[:120]
+        q = str(item.get('q') or name).strip()[:60]
+        specs = str(item.get('specs') or '').strip()[:160]
+        if name and q:
+            alts.append({'name': name, 'q': q, 'specs': specs})
+        if len(alts) >= 4:
+            break
+    plan['alt_queries'] = alts
+    return plan
+
+
+def _parse_cena7_cards(page_html):
+    """Parse product cards from cena7.ru search HTML."""
+    cards = []
+    for chunk in page_html.split("class='list-img h'")[1:12]:
+        m_img = re.search(r"<img\s+[^>]*?src=['\"](https?://[^'\"]+)['\"]", chunk, re.I)
+        m_alt = re.search(r"alt=['\"]([^'\"]+)['\"]", chunk, re.I)
+        m_url = re.search(r"<a[^>]+href=['\"](/product/([a-z0-9-]+))['\"]", chunk, re.I)
+        if not m_url:
+            continue
+        slug = m_url.group(2)
+        url = 'https://cena7.ru' + m_url.group(1)
+        title = html_lib.unescape(m_alt.group(1)).strip() if m_alt else slug.replace('-', ' ')
+        img = html_lib.unescape(m_img.group(1)).strip() if m_img else ''
+        if 'no-photo' in img.lower():
+            img = ''
+        m_rng = re.search(r'([\d\s\xa0]{3,9})\s*до\s*([\d\s\xa0]{3,9})\s*руб', chunk)
+        m_p1 = re.search(r'([\d\s\xa0]{3,9})\s*руб\.', chunk)
+        price = _parse_price_num(m_rng.group(1)) if m_rng else (_parse_price_num(m_p1.group(1)) if m_p1 else None)
+        price_max = _parse_price_num(m_rng.group(2)) if m_rng else None
+        cards.append({'slug': slug, 'title': title[:140], 'url': url, 'image_url': img, 'price': price, 'price_max': price_max})
+    return cards
+
+
+def _parse_cena7_detail_offers(detail_html, product_url, image_url, title, current_domain='', current_price=None):
+    """Extract deduplicated store offers sorted cheapest-first from a cena7.ru product page."""
+    raw_offers = re.findall(r'href=["\'](/product/[^"\']+/offer/([^"\']+))["\'][^>]*>(.*?)</a>', detail_html, re.S | re.I)
+    by_shop = {}
+    for offer_path, shop_domain, inner in raw_offers:
+        shop_key = shop_domain.lower().removeprefix('www.')
+        txt = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', html_lib.unescape(inner))).strip()
+        entry = by_shop.setdefault(shop_key, {'shop': shop_key, 'price': None, 'url': 'https://cena7.ru' + offer_path})
+        m_p = re.search(r'([\d\s\xa0]{3,9})\s*руб\.?', txt, re.I)
+        if m_p:
+            p = _parse_price_num(m_p.group(1))
+            if p and (entry['price'] is None or p < entry['price']):
+                entry['price'] = p
+        elif txt and 'перейти' not in txt.lower() and '→' not in txt or (txt.endswith('→') and len(txt) > 3):
+            clean_name = txt.replace('-->', '').replace('→', '').strip()
+            clean_name = re.sub(r'\(из Россия\)', '', clean_name, flags=re.I).strip()
+            if clean_name and not clean_name[0].isdigit():
+                entry['shop'] = clean_name[:60]
+    offers = []
+    for shop_key, info in by_shop.items():
+        if info['price'] is None:
+            continue
+        is_cur = bool(current_domain and (shop_key == current_domain or current_domain in shop_key))
+        offers.append({
+            'title': title[:120],
+            'store': info['shop'],
+            'domain': shop_key,
+            'price': info['price'],
+            'currency': 'RUB',
+            'price_text': _fmt_price(info['price'], 'RUB'),
+            'savings_text': '' if is_cur else _fmt_savings(info['price'], current_price, 'RUB'),
+            'url': info['url'] or product_url,
+            'image_url': image_url,
+            'specs': '',
+            'is_current': is_cur,
+        })
+    offers.sort(key=lambda x: x['price'])
+    return offers[:6]
+
+
+def search_cena7_exact(sku, short_query, current_domain='', current_price=None):
+    """Search cena7.ru for exact product and fetch all store offers."""
+    for q in (sku, short_query):
+        q = str(q or '').strip()
+        if len(q) < 3:
+            continue
+        try:
+            r = NET.get('https://cena7.ru/search?keyword=' + quote_plus(q), headers=BROWSER_HEADERS, timeout=(6, 10))
+            if r.status_code != 200:
+                continue
+            cards = _parse_cena7_cards(r.text)
+            if not cards:
+                continue
+            best = cards[0]
+            try:
+                rd = NET.get(best['url'], headers=BROWSER_HEADERS, timeout=(6, 10))
+                if rd.status_code == 200:
+                    offers = _parse_cena7_detail_offers(
+                        rd.text, best['url'], best['image_url'], best['title'],
+                        current_domain=current_domain, current_price=current_price,
+                    )
+                    if offers:
+                        return offers, best['image_url'], best['url']
+            except requests.RequestException:
+                pass
+            if best['price']:
+                return [{
+                    'title': best['title'],
+                    'store': 'cena7.ru',
+                    'domain': 'cena7.ru',
+                    'price': best['price'],
+                    'currency': 'RUB',
+                    'price_text': _fmt_price(best['price'], 'RUB'),
+                    'savings_text': _fmt_savings(best['price'], current_price, 'RUB'),
+                    'url': best['url'],
+                    'image_url': best['image_url'],
+                    'specs': '',
+                    'is_current': False,
+                }], best['image_url'], best['url']
+        except requests.RequestException:
+            continue
+    return [], '', ''
+
+
+def search_cena7_alt(alt_item, current_price=None):
+    """Search cena7.ru for a single alternative model and return card with photo + price."""
+    target_cap = ''
+    m_cap = re.search(r'(\d+)\s*(?:tb|тб|gb|гб)', alt_item.get('name', ''), re.I)
+    if m_cap:
+        target_cap = m_cap.group(1)
+    for q in (alt_item.get('q'), alt_item.get('name')):
+        q = str(q or '').strip()
+        if len(q) < 3:
+            continue
+        try:
+            r = NET.get('https://cena7.ru/search?keyword=' + quote_plus(q), headers=BROWSER_HEADERS, timeout=(6, 10))
+            if r.status_code != 200:
+                continue
+            cards = _parse_cena7_cards(r.text)
+            if not cards:
+                continue
+            chosen = cards[0]
+            if target_cap:
+                for c in cards:
+                    if re.search(rf'\b{re.escape(target_cap)}\s*(?:tb|тб|gb|гб)\b', c['title'], re.I) or f'{target_cap}t' in c['slug']:
+                        chosen = c
+                        break
+            if not chosen.get('price'):
+                continue
+            return {
+                'title': chosen['title'],
+                'store': 'cena7.ru',
+                'domain': 'cena7.ru',
+                'price': chosen['price'],
+                'currency': 'RUB',
+                'price_text': ('от ' + _fmt_price(chosen['price'], 'RUB')) if chosen.get('price_max') else _fmt_price(chosen['price'], 'RUB'),
+                'savings_text': _fmt_savings(chosen['price'], current_price, 'RUB'),
+                'url': chosen['url'],
+                'image_url': chosen['image_url'],
+                'specs': alt_item.get('specs', ''),
+                'is_current': False,
+            }
+        except requests.RequestException:
+            continue
+    return None
+
+
+def _parse_staticice_rows(page_html, current_domain='', current_price=None, limit=8):
+    """Parse StaticICE AU price comparison rows and decode direct retailer URLs."""
+    rows = re.findall(r'<a[^>]+href="(/cgi-bin/redirect\.cgi[^"]+)"[^>]*>(\$[\d,.]+)</a>.*?<td[^>]*>(.*?)</td>', page_html, re.S | re.I)
+    seen = set()
+    offers = []
+    for href, price_str, desc in rows:
+        price = _parse_price_num(price_str.replace(',', ''))
+        if not price:
+            continue
+        raw_href = html_lib.unescape(href)
+        qs = parse_qs(urlparse(raw_href).query)
+        direct_url = _safe_http_url((qs.get('newurl') or [''])[0])
+        if not direct_url:
+            direct_url = 'https://www.staticice.com.au' + raw_href
+        store_name = (qs.get('name') or [''])[0].strip()
+        try:
+            dom = urlparse(direct_url).hostname.lower().removeprefix('www.')
+        except Exception:
+            dom = store_name.lower()
+        dedup_key = dom or store_name.lower()
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        clean_desc = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', html_lib.unescape(desc))).strip()
+        # Strip trailing store/date metadata from title snippet
+        title_part = re.split(r'\s*\|\s*www\.|\s+updated:', clean_desc, maxsplit=1)[0].strip()
+        if store_name and store_name.lower() in title_part.lower():
+            idx = title_part.lower().rfind(store_name.lower())
+            if idx > 15:
+                title_part = title_part[:idx].strip(' -•(')
+        is_cur = bool(current_domain and (dom == current_domain or current_domain in dom))
+        offers.append({
+            'title': title_part[:120] or store_name,
+            'store': store_name or dom,
+            'domain': dom,
+            'price': price,
+            'currency': 'AUD',
+            'price_text': _fmt_price(price, 'AUD'),
+            'savings_text': '' if is_cur else _fmt_savings(price, current_price, 'AUD'),
+            'url': direct_url,
+            'image_url': '',
+            'specs': '',
+            'is_current': is_cur,
+        })
+    offers.sort(key=lambda x: x['price'])
+    return offers[:limit]
+
+
+def search_staticice_au(query_text, current_domain='', current_price=None, limit=8):
+    q = str(query_text or '').strip()
+    if len(q) < 3:
+        return []
+    try:
+        r = NET.get('https://www.staticice.com.au/cgi-bin/search.cgi?q=' + quote_plus(q), headers=BROWSER_HEADERS, timeout=(6, 10))
+        if r.status_code != 200:
+            return []
+        return _parse_staticice_rows(r.text, current_domain=current_domain, current_price=current_price, limit=limit)
+    except requests.RequestException:
+        return []
+
+
+def fetch_safe_thumbnail(url):
+    """Fetch HTTPS thumbnail up to 180 KB, verify image magic bytes, return data URI."""
+    u = str(url or '').strip()
+    if not u.lower().startswith('https://'):
+        return ''
+    try:
+        with NET.get(u, headers=BROWSER_HEADERS, stream=True, allow_redirects=True, timeout=(4, 6)) as r:
+            if r.status_code != 200:
+                return ''
+            chunks = []
+            total = 0
+            for chunk in r.iter_content(chunk_size=16384):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_THUMB_BYTES:
+                    return ''
+                chunks.append(chunk)
+            raw = b''.join(chunks)
+    except requests.RequestException:
+        return ''
+    if len(raw) < 16:
+        return ''
+    mime = ''
+    if raw.startswith(b'\xff\xd8\xff'):
+        mime = 'image/jpeg'
+    elif raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        mime = 'image/png'
+    elif raw.startswith((b'GIF87a', b'GIF89a')):
+        mime = 'image/gif'
+    elif raw.startswith(b'RIFF') and raw[8:12] == b'WEBP':
+        mime = 'image/webp'
+    elif b'ftypavif' in raw[4:16] or b'ftypavis' in raw[4:16]:
+        mime = 'image/avif'
+    if not mime:
+        return ''
+    return f'data:{mime};base64,{base64.b64encode(raw).decode("ascii")}'
+
+
+def build_marketplace_links(query_text, region):
+    q = quote_plus(str(query_text or '').strip())
+    if not q:
+        return []
+    if region == 'RU':
+        return [
+            {'label': 'Яндекс Маркет', 'url': f'https://market.yandex.ru/search?text={q}'},
+            {'label': 'Ozon', 'url': f'https://www.ozon.ru/search/?text={q}'},
+            {'label': 'Wildberries', 'url': f'https://www.wildberries.ru/catalog/0/search.aspx?search={q}'},
+            {'label': 'DNS', 'url': f'https://www.dns-shop.ru/search/?q={q}'},
+        ]
+    if region == 'AU':
+        return [
+            {'label': 'StaticICE AU', 'url': f'https://www.staticice.com.au/cgi-bin/search.cgi?q={q}'},
+            {'label': 'Amazon AU', 'url': f'https://www.amazon.com.au/s?k={q}'},
+            {'label': 'Scorptec', 'url': f'https://www.scorptec.com.au/product/search?q={q}'},
+            {'label': 'PC Case Gear', 'url': f'https://www.pccasegear.com/search?query={q}'},
+            {'label': 'Umart', 'url': f'https://www.umart.com.au/search.php?cat_id=&keywords={q}'},
+        ]
+    return [
+        {'label': 'Google Shopping', 'url': f'https://www.google.com/search?tbm=shop&q={q}'},
+        {'label': 'Amazon', 'url': f'https://www.amazon.com/s?k={q}'},
+    ]
+
+
+def _pack_dedup_thumbs(items_lists):
+    """Fetch unique thumbnail URLs in parallel and replace image_url with compact thumb_key."""
+    unique_urls = []
+    seen = set()
+    for lst in items_lists:
+        for item in lst:
+            u = item.get('image_url') or ''
+            if u and u.lower().startswith('https://') and u not in seen and len(unique_urls) < 8:
+                seen.add(u)
+                unique_urls.append(u)
+    thumbs = {}
+    url_to_key = {}
+    if unique_urls:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            results = list(ex.map(fetch_safe_thumbnail, unique_urls))
+        total_bytes = 0
+        for idx, (u, data_uri) in enumerate(zip(unique_urls, results)):
+            if not data_uri:
+                continue
+            if total_bytes + len(data_uri) > MAX_THUMBS_JSON_BYTES:
+                break
+            key = f't{idx}'
+            thumbs[key] = data_uri
+            url_to_key[u] = key
+            total_bytes += len(data_uri)
+    for lst in items_lists:
+        for item in lst:
+            u = item.pop('image_url', '')
+            if u in url_to_key:
+                item['thumb_key'] = url_to_key[u]
+    return thumbs
+
+
+def run_shopping_search(msg, vault, active_provider, active_creds):
+    """Run live multi-store exact + same-tier alternative price search with safe thumbnails."""
+    page_product = msg.get('page_product') or {}
+    base_info = detect_product_info(page_product)
+    emit('stage', text='Определяю характеристики и аналоги…')
+    plan = extract_shopping_plan_llm(
+        base_info,
+        page_product.get('excerpt', ''),
+        vault,
+        active_provider,
+        active_creds,
+        str(msg.get('model') or '').strip(),
+    )
+    region = plan['region']
+    cur_price = plan['price']
+    cur_domain = plan['domain']
+    sku = plan['sku']
+    short_q = plan['short_query'] or plan['exact_name']
+    alt_queries = plan.get('alt_queries') or []
+
+    emit('stage', text='Ищу цены и фото в магазинах…')
+    exact_offers = []
+    exact_img = plan['page_image_url']
+    alternatives = []
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        if region == 'RU':
+            fut_exact = ex.submit(search_cena7_exact, sku, short_q, cur_domain, cur_price)
+            fut_alts = [(a, ex.submit(search_cena7_alt, a, cur_price)) for a in alt_queries]
+            exact_offers, c7_img, _c7_url = fut_exact.result()
+            if c7_img:
+                exact_img = c7_img
+            for a, f in fut_alts:
+                res = f.result()
+                if res:
+                    alternatives.append(res)
+        elif region == 'AU':
+            fut_exact = ex.submit(search_staticice_au, sku or short_q, cur_domain, cur_price, 6)
+            fut_exact_fb = ex.submit(search_staticice_au, short_q, cur_domain, cur_price, 6) if sku and short_q and short_q != sku else None
+            fut_alts = []
+            for a in alt_queries:
+                aq = a['q']
+                m_cap = re.search(r'(\d+)\s*(?:tb|тб|gb|гб)', a.get('name', ''), re.I)
+                if m_cap and not re.search(r'\b\d+\s*(?:tb|gb)\b', aq, re.I):
+                    aq = f'{aq} {m_cap.group(1)}TB' if 't' in m_cap.group(0).lower() else f'{aq} {m_cap.group(1)}GB'
+                fut_alts.append((a, ex.submit(search_staticice_au, aq, cur_domain, cur_price, 4), m_cap.group(1) if m_cap else ''))
+            fut_exact_img = ex.submit(search_cena7_exact, sku, short_q, '', None) if not exact_img else None
+            fut_alt_imgs = [(a, ex.submit(search_cena7_alt, a, None)) for a in alt_queries]
+            exact_offers = fut_exact.result()
+            if not exact_offers and fut_exact_fb:
+                exact_offers = fut_exact_fb.result()
+            if fut_exact_img:
+                _eo, c7_img, _cu = fut_exact_img.result()
+                if c7_img:
+                    exact_img = c7_img
+            if exact_img:
+                for o in exact_offers:
+                    o['image_url'] = exact_img
+            alt_img_map = {}
+            for a, fi in fut_alt_imgs:
+                ri = fi.result()
+                if ri and ri.get('image_url'):
+                    alt_img_map[a['q']] = ri['image_url']
+            for a, f, cap_num in fut_alts:
+                rows = f.result()
+                if not rows:
+                    continue
+                chosen = None
+                if cap_num:
+                    for row in rows:
+                        if re.search(rf'\b{re.escape(cap_num)}\s*(?:tb|gb)\b', row.get('title', ''), re.I):
+                            chosen = row
+                            break
+                if chosen is None:
+                    chosen = rows[0]
+                top = dict(chosen)
+                top['title'] = a['name']
+                top['specs'] = a.get('specs', '')
+                top['image_url'] = alt_img_map.get(a['q'], '')
+                alternatives.append(top)
+        else:
+            fut_img = ex.submit(search_cena7_exact, sku, short_q, '', None) if not exact_img else None
+            if fut_img:
+                _eo, c7_img, _cu = fut_img.result()
+                if c7_img:
+                    exact_img = c7_img
+
+    # Attach exact image fallback to RU exact offers if any lacked one
+    if exact_img:
+        for o in exact_offers:
+            if not o.get('image_url'):
+                o['image_url'] = exact_img
+
+    thumbs = _pack_dedup_thumbs([exact_offers, alternatives])
+    marketplaces = build_marketplace_links(sku or short_q or plan['exact_name'], region)
+    cards_payload = {
+        'product': {
+            'name': plan['exact_name'],
+            'sku': sku,
+            'price_text': _fmt_price(cur_price, plan['currency']),
+            'currency': plan['currency'],
+            'region': region,
+            'key_specs': plan.get('key_specs', ''),
+        },
+        'exact': exact_offers,
+        'alternatives': alternatives,
+        'marketplaces': marketplaces,
+        'thumbs': thumbs,
+    }
+
+    sys_lines = [
+        f'ДАННЫЕ ЖИВОГО ПОИСКА ЦЕН ({region}):',
+        f'Текущий товар на странице: {plan["exact_name"]}' + (f' (артикул: {sku})' if sku else '') + (f', цена: {_fmt_price(cur_price, plan["currency"])}' if cur_price else ''),
+    ]
+    if plan.get('key_specs'):
+        sys_lines.append(f'Ключевые характеристики: {plan["key_specs"]}')
+    if exact_offers:
+        sys_lines.append('\nРаздел 1 — Этот же товар в других магазинах (отсортировано по цене):')
+        for o in exact_offers:
+            cur_tag = ' [ТЕКУЩИЙ МАГАЗИН]' if o.get('is_current') else ''
+            save_tag = f' ({o["savings_text"]})' if o.get('savings_text') else ''
+            sys_lines.append(f'- {o["store"]}: {o["price_text"]}{save_tag}{cur_tag} — {o["url"]}')
+    else:
+        sys_lines.append('\nРаздел 1 — Прямые предложения по артикулу не найдены в агрегаторе; укажи, где проверить по точному артикулу.')
+    if alternatives:
+        sys_lines.append('\nРаздел 2 — Равноценные альтернативы того же класса (НЕ хуже по характеристикам):')
+        for a in alternatives:
+            save_tag = f' ({a["savings_text"]})' if a.get('savings_text') else ''
+            sys_lines.append(f'- {a["title"]}: {a["price_text"]}{save_tag} ({a["store"]}) — {a.get("specs", "")} — {a["url"]}')
+    sys_lines.append(
+        '\nИНСТРУКЦИЯ ДЛЯ ОТВЕТА:\n'
+        'Карточки товаров с фотографиями, ценами и кликабельными ссылками УЖЕ показаны пользователю прямо над твоим ответом.\n'
+        '1. Не переписывай все ссылки списком. Дай чёткий вывод в двух коротких разделах:\n'
+        '   - **Этот же товар дешевле:** кратко прокомментируй лучшую найденную цену, разницу с текущей и на что обратить внимание (доставка/версия/гарантия).\n'
+        '   - **Альтернативы того же класса:** кратко сравни ТОЛЬКО равноценные или более сильные модели (скорость, интерфейс, ресурс/гарантия) в компактной Markdown-таблице (без более слабых бюджетных линеек!).\n'
+        '2. Опирайся строго на реальные цены из блока выше, не выдумывай отсутствующие цены.'
+    )
+    return cards_payload, '\n'.join(sys_lines)
+
+
 def handle_ask(msg):
     provider = normalize_provider(msg.get('provider'))
     started = time.monotonic()
@@ -1465,12 +2187,24 @@ def handle_ask(msg):
             entry = ensure_gigachat_token(vault)
         # Copy credentials out before releasing mutex so streaming never blocks other tabs.
         creds = dict(entry)
+        vault_copy = dict(vault)
+
+    ask_msg = dict(msg)
+    if ask_msg.get('shopping') and isinstance(ask_msg.get('page_product'), dict):
+        try:
+            cards_payload, shopping_sys = run_shopping_search(ask_msg, vault_copy, provider, creds)
+            if cards_payload.get('exact') or cards_payload.get('alternatives') or cards_payload.get('marketplaces'):
+                emit('cards', **cards_payload)
+            prev_sys = str(ask_msg.get('system') or '').strip()
+            ask_msg['system'] = (prev_sys + '\n\n' + shopping_sys).strip()[:MAX_SYSTEM_CHARS]
+        except Exception as ex:
+            log_diag('shopping_search_error', type(ex).__name__)
 
     if provider == 'openai':
         headers = dict(access(creds), Accept='text/event-stream')
         with NET.post(
             API + '/responses',
-            json=request_body(msg),
+            json=request_body(ask_msg),
             headers=headers,
             allow_redirects=False,
             stream=True,
@@ -1481,7 +2215,7 @@ def handle_ask(msg):
     elif provider == 'anthropic':
         with NET.post(
             ANTHROPIC_API + '/messages',
-            json=anthropic_request_body(msg),
+            json=anthropic_request_body(ask_msg),
             headers=anthropic_headers(creds, stream=True),
             allow_redirects=False,
             stream=True,
@@ -1490,8 +2224,8 @@ def handle_ask(msg):
             check(response)
             stream_anthropic(response.iter_lines(chunk_size=512), started)
     elif provider == 'gemini':
-        body = gemini_request_body(msg)
-        model_id = str(msg.get('model') or '').strip()
+        body = gemini_request_body(ask_msg)
+        model_id = str(ask_msg.get('model') or '').strip()
         if not re.match(r'^[A-Za-z0-9._-]+$', model_id):
             raise Problem('model')
         url = f'{GEMINI_API}/models/{model_id}:streamGenerateContent?alt=sse'
@@ -1508,7 +2242,7 @@ def handle_ask(msg):
         try:
             with NET.post(
                 GIGACHAT_API + '/chat/completions',
-                json=gigachat_request_body(msg),
+                json=gigachat_request_body(ask_msg),
                 headers=headers,
                 verify=not bool(creds.get('insecure_tls', False)),
                 allow_redirects=False,
@@ -1548,7 +2282,7 @@ def handle_transcribe(msg):
             GROQ_API + '/audio/transcriptions',
             headers={'Authorization': 'Bearer ' + groq_key},
             files={'file': (f'voice.{ext}', raw, mime)},
-            data={'model': 'whisper-large-v3-turbo', 'response_format': 'json'},
+            data={'model': 'whisper-large-v3-turbo', 'response_format': 'json', 'temperature': '0'},
             allow_redirects=False,
             timeout=(12, 60),
         ) as r:

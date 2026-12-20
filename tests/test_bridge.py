@@ -465,5 +465,171 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(emitted, [('dictate_triggered', {})])
 
 
+class ShoppingTests(unittest.TestCase):
+    def test_detect_product_info_ru_and_au(self):
+        ru = bridge.detect_product_info({
+            'title': 'Купить Samsung 1Tb M.2 (MZ-V9P1T0BW) (EAC) в Москве — Цифрус',
+            'url': 'https://www.cifrus.ru/description/1/samsung_mz-v9p1t0bw',
+            'domain': 'cifrus.ru',
+            'excerpt': 'Цена: 24980 руб. Скорость чтения 7450 МБ/с',
+        })
+        self.assertEqual(ru['region'], 'RU')
+        self.assertEqual(ru['currency'], 'RUB')
+        self.assertEqual(ru['price'], 24980.0)
+        self.assertEqual(ru['sku'], 'MZ-V9P1T0BW')
+
+        au = bridge.detect_product_info({
+            'title': 'Lexar NS100 SATA III 2.5" SSD - 2TB | PLE Computers',
+            'url': 'https://www.ple.com.au/products/685870/lexar-ns100-2tb',
+            'domain': 'ple.com.au',
+            'mpn': 'LNS100-2TRB',
+            'price': '439',
+            'currency': 'AUD',
+        })
+        self.assertEqual(au['region'], 'AU')
+        self.assertEqual(au['currency'], 'AUD')
+        self.assertEqual(au['price'], 439.0)
+        self.assertEqual(au['sku'], 'LNS100-2TRB')
+
+    def test_parse_cena7_and_staticice_parsers(self):
+        c7_search = (
+            "<div class='list-img h'>"
+            "<a href='/product/samsung-mz-v9p1t0bw'>"
+            "<img src='https://data.n-katalog.ru/img/product/ssd/small/abc.avif' "
+            "onerror=\"this.src='/img/no-photo.png';\" alt='SSD Samsung 990 PRO MZ-V9P1T0BW'>"
+            "</a></div><span>17708 до 28610 руб.</span>"
+        )
+        cards = bridge._parse_cena7_cards(c7_search)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]['image_url'], 'https://data.n-katalog.ru/img/product/ssd/small/abc.avif')
+        self.assertEqual(cards[0]['price'], 17708.0)
+
+        c7_detail = (
+            '<a href="/product/samsung-mz-v9p1t0bw/offer/sly.ru">SLY Computers →</a>'
+            '<a href="/product/samsung-mz-v9p1t0bw/offer/sly.ru">17708 руб.</a>'
+            '<a href="/product/samsung-mz-v9p1t0bw/offer/e2e4online.ru">E2e4online →</a>'
+            '<a href="/product/samsung-mz-v9p1t0bw/offer/e2e4online.ru">25998 руб.</a>'
+        )
+        offers = bridge._parse_cena7_detail_offers(
+            c7_detail, 'https://cena7.ru/product/samsung-mz-v9p1t0bw',
+            cards[0]['image_url'], cards[0]['title'], current_price=24980.0,
+        )
+        self.assertEqual(len(offers), 2)
+        self.assertEqual(offers[0]['store'], 'SLY Computers')
+        self.assertEqual(offers[0]['price'], 17708.0)
+        self.assertIn('−29%', offers[0]['savings_text'])
+
+        si_html = (
+            '<tr><td><a href="/cgi-bin/redirect.cgi?name=Scorptec&amp;linkid=2&amp;'
+            'newurl=https%3A%2F%2Fwww.scorptec.com.au%2Fproduct%2F123">$408.00</a></td>'
+            '<td>[LNS100-2TRB] Lexar NS100 2TB SATA SSD | www.scorptec.com.au | updated: 20-12-2026</td></tr>'
+            '<tr><td><a href="/cgi-bin/redirect.cgi?name=PLE&amp;linkid=2&amp;'
+            'newurl=https%3A%2F%2Fwww.ple.com.au%2Fproduct%2F456">$439.00</a></td>'
+            '<td>Lexar NS100 2TB SATA SSD | www.ple.com.au | updated: 20-12-2026</td></tr>'
+        )
+        si = bridge._parse_staticice_rows(si_html, current_domain='ple.com.au', current_price=439.0)
+        self.assertEqual(len(si), 2)
+        self.assertEqual(si[0]['url'], 'https://www.scorptec.com.au/product/123')
+        self.assertEqual(si[0]['store'], 'Scorptec')
+        self.assertIn('−$31 AUD', si[0]['savings_text'])
+        self.assertTrue(si[1]['is_current'])
+
+    def test_fetch_safe_thumbnail_magic_bytes(self):
+        def fake_resp(data, status=200):
+            r = mock.MagicMock(status_code=status)
+            r.iter_content.return_value = [data]
+            r.__enter__.return_value = r
+            return r
+
+        with mock.patch.object(bridge.NET, 'get', return_value=fake_resp(b'\xff\xd8\xff\xe0' + b'x' * 32)):
+            self.assertTrue(bridge.fetch_safe_thumbnail('https://example.com/a.jpg').startswith('data:image/jpeg;base64,'))
+        with mock.patch.object(bridge.NET, 'get', return_value=fake_resp(b'\x00\x00\x00\x1cftypavif' + b'0' * 24)):
+            self.assertTrue(bridge.fetch_safe_thumbnail('https://example.com/a.avif').startswith('data:image/avif;base64,'))
+        with mock.patch.object(bridge.NET, 'get', return_value=fake_resp(b'<html>not an image</html>')):
+            self.assertEqual(bridge.fetch_safe_thumbnail('https://example.com/a.html'), '')
+        with mock.patch.object(bridge.NET, 'get', return_value=fake_resp(b'\xff\xd8\xff' + b'0' * (bridge.MAX_THUMB_BYTES + 10))):
+            self.assertEqual(bridge.fetch_safe_thumbnail('https://example.com/big.jpg'), '')
+        self.assertEqual(bridge.fetch_safe_thumbnail('http://insecure.example/a.jpg'), '')
+
+    def test_build_marketplace_links(self):
+        ru = [m['label'] for m in bridge.build_marketplace_links('MZ-V9P1T0BW', 'RU')]
+        self.assertIn('Яндекс Маркет', ru)
+        self.assertIn('Ozon', ru)
+        au = [m['label'] for m in bridge.build_marketplace_links('LNS100-2TRB', 'AU')]
+        self.assertIn('StaticICE AU', au)
+        self.assertIn('Scorptec', au)
+        gl = [m['label'] for m in bridge.build_marketplace_links('Widget', 'GLOBAL')]
+        self.assertIn('Google Shopping', gl)
+
+    def test_shopping_search_emits_cards_and_injects_context(self):
+        emitted = []
+        fake_vault = {
+            'version': 2,
+            'providers': {'openai': {'access_token': 'tok', 'connection': 'c1', 'expires': 9999999999}, 'anthropic': {}, 'gemini': {}, 'gigachat': {}},
+            'voice': {},
+        }
+        fake_plan = {
+            'exact_name': 'Samsung 990 PRO 1TB',
+            'sku': 'MZ-V9P1T0BW',
+            'short_query': 'Samsung 990 PRO 1TB',
+            'price': 24980.0,
+            'currency': 'RUB',
+            'region': 'RU',
+            'domain': 'cifrus.ru',
+            'url': 'https://www.cifrus.ru/p/1',
+            'page_image_url': '',
+            'key_specs': 'PCIe 4.0, 7450/6900 MB/s',
+            'alt_queries': [{'name': 'WD Black SN850X 1TB', 'q': 'WD SN850X', 'specs': 'PCIe 4.0, 7300 MB/s'}],
+        }
+        fake_exact = [{
+            'title': 'Samsung 990 PRO 1TB', 'store': 'SLY Computers', 'domain': 'sly.ru',
+            'price': 17708.0, 'currency': 'RUB', 'price_text': '17 708 ₽',
+            'savings_text': '−7 272 ₽ (−29%)', 'url': 'https://cena7.ru/product/samsung/offer/sly.ru',
+            'image_url': 'https://data.n-katalog.ru/img/s.avif', 'specs': '', 'is_current': False,
+        }]
+        fake_alt = {
+            'title': 'WD Black SN850X 1TB', 'store': 'cena7.ru', 'domain': 'cena7.ru',
+            'price': 16500.0, 'currency': 'RUB', 'price_text': 'от 16 500 ₽',
+            'savings_text': '−8 480 ₽ (−34%)', 'url': 'https://cena7.ru/product/wd-sn850x',
+            'image_url': 'https://data.n-katalog.ru/img/w.avif', 'specs': 'PCIe 4.0, 7300 MB/s', 'is_current': False,
+        }
+        fake_ctx = mock.MagicMock()
+        fake_ctx.__enter__.return_value = None
+        fake_sse_resp = mock.MagicMock(status_code=200)
+        fake_sse_resp.iter_lines.return_value = sse_lines([
+            {'type': 'response.output_text.delta', 'delta': 'Лучшая цена — 17 708 ₽.'},
+            {'type': 'response.completed', 'response': {'status': 'completed', 'usage': {'input_tokens': 10, 'output_tokens': 5}}},
+        ])
+        fake_sse_resp.__enter__.return_value = fake_sse_resp
+
+        with mock.patch.object(bridge, 'locked', return_value=fake_ctx), \
+             mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+             mock.patch.object(bridge, 'extract_shopping_plan_llm', return_value=fake_plan), \
+             mock.patch.object(bridge, 'search_cena7_exact', return_value=(fake_exact, 'https://data.n-katalog.ru/img/s.avif', 'https://cena7.ru/product/samsung')), \
+             mock.patch.object(bridge, 'search_cena7_alt', return_value=fake_alt), \
+             mock.patch.object(bridge, 'fetch_safe_thumbnail', return_value='data:image/avif;base64,AAAA'), \
+             mock.patch.object(bridge.NET, 'post', return_value=fake_sse_resp) as mock_post, \
+             mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            bridge.handle_ask({
+                'provider': 'openai',
+                'connection': 'c1',
+                'model': 'gpt-6.2-sol',
+                'input': [{'role': 'user', 'content': 'Найди дешевле'}],
+                'shopping': True,
+                'page_product': {'title': 'Samsung 990 PRO 1TB', 'url': 'https://www.cifrus.ru/p/1', 'domain': 'cifrus.ru', 'excerpt': '24980 руб.'},
+            })
+        kinds = [k for k, _ in emitted]
+        self.assertIn('stage', kinds)
+        self.assertIn('cards', kinds)
+        self.assertIn('done', kinds)
+        cards_msg = next(kw for k, kw in emitted if k == 'cards')
+        self.assertEqual(len(cards_msg['exact']), 1)
+        self.assertEqual(len(cards_msg['alternatives']), 1)
+        self.assertIn(cards_msg['exact'][0]['thumb_key'], cards_msg['thumbs'])
+        sent_instructions = mock_post.call_args.kwargs['json']['instructions']
+        self.assertIn('17 708 ₽', sent_instructions)
+        self.assertIn('WD Black SN850X 1TB', sent_instructions)
+
+
 if __name__ == '__main__':
     unittest.main()
