@@ -71,10 +71,15 @@
   "content_security_policy": {
     "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'"
   },
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "permissions": [
     "nativeMessaging",
     "storage",
     "activeTab",
-    "scripting"
+    "scripting",
+    "tabs"
   ]
 }

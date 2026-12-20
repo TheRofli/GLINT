@@ -59,6 +59,7 @@ const mpHiddenInfo = $('#mpHiddenInfo');
 let source = null;
 let wire = null;
 let busy = '';
+let statusSynced = false;
 let initialized = false;
 let currentView = 'chat';
 let settingsTab = 'general';
@@ -754,7 +755,10 @@ function saveCurrentChat() {
     history: history.slice(-20),
   };
   recentChats = [entry, ...recentChats.filter(c => c.id !== currentChatId)].slice(0, 20);
-  chrome.storage.local.set({ recentChats }).catch(() => {});
+  chrome.storage.local.set({
+    recentChats,
+    activeSession: { chatId: currentChatId, history: entry.history, updatedAt: entry.updatedAt },
+  }).catch(() => {});
 }
 
 function renderHistoryList() {
@@ -783,6 +787,9 @@ function renderHistoryList() {
       currentChatId = chat.id;
       history = [...(chat.history || [])];
       pending = '';
+      chrome.storage.local.set({
+        activeSession: { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() },
+      }).catch(() => {});
       renderSavedHistory(history);
       setView('chat');
       syncControls();
@@ -938,6 +945,7 @@ function newChat() {
   lastChips = lastRetryBtn = null;
   threadEl.replaceChildren();
   problemEl.hidden = true;
+  chrome.storage.local.set({ activeSession: { chatId: '', history: [], updatedAt: Date.now() } }).catch(() => {});
   setView('chat');
   renderGreetingAndSuggestions();
   syncControls();
@@ -999,11 +1007,26 @@ function disconnect() { const old = wire; wire = null; old?.disconnect(); }
 function stop() { disconnect(); fail('stopped'); }
 
 function applyProvidersPayload(payload) {
-  if (payload?.providers) providersState = { ...providersState, ...payload.providers };
+  if (!payload?.providers) return;
+  providersState = { ...providersState, ...payload.providers };
+  // Cache ONLY non-secret UI snapshot for instant zero-flicker first paint (never tokens/keys/connection nonces).
+  const snapshot = {};
+  for (const p of PROVIDERS) {
+    const st = providersState[p] || {};
+    snapshot[p] = {
+      connected: !!st.connected,
+      hint: st.hint || '',
+      models: Array.isArray(st.models) ? st.models : [],
+      scope: st.scope || '',
+      insecure_tls: !!st.insecure_tls,
+    };
+  }
+  chrome.storage.local.set({ providersCache: snapshot }).catch(() => {});
 }
 
 async function onProvidersReady(msg, op) {
   busy = '';
+  statusSynced = true;
   setStatus();
   applyProvidersPayload(msg);
   if (msg.type === 'ready' && msg.provider) {
@@ -1167,8 +1190,24 @@ async function loadPrefs() {
   try {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode',
-      'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model', 'hiddenModels',
+      'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
+      'hiddenModels', 'providersCache', 'activeSession',
     ]);
+    if (p.providersCache && typeof p.providersCache === 'object') {
+      for (const id of PROVIDERS) {
+        if (p.providersCache[id] && typeof p.providersCache[id] === 'object') {
+          providersState[id] = {
+            ...providersState[id],
+            connected: !!p.providersCache[id].connected,
+            hint: p.providersCache[id].hint || '',
+            models: Array.isArray(p.providersCache[id].models) ? p.providersCache[id].models : [],
+            scope: p.providersCache[id].scope || providersState[id].scope,
+            insecure_tls: !!p.providersCache[id].insecure_tls,
+            connection: '', // Always hydrated live from bridge
+          };
+        }
+      }
+    }
     if (p.activeProvider && PROVIDERS.includes(p.activeProvider)) activeProvider = p.activeProvider;
     if (p.modelsByProvider && typeof p.modelsByProvider === 'object') modelsByProvider = p.modelsByProvider;
     if (!modelsByProvider.openai && p.model) modelsByProvider.openai = p.model;
@@ -1179,12 +1218,18 @@ async function loadPrefs() {
     if (['auto', 'openai', 'gemini', 'browser'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
     if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
+    if (panelMode !== 'search' && p.activeSession && Array.isArray(p.activeSession.history) && p.activeSession.history.length) {
+      currentChatId = p.activeSession.chatId || '';
+      history = [...p.activeSession.history];
+      renderSavedHistory(history);
+    }
   } catch {}
   attached = attachByDefault;
   $('#pref-autosend').checked = autoSend;
   $('#pref-context').checked = attachByDefault;
   applyTheme();
   applyWidthMenu();
+  updateProviderUi();
 }
 
 async function init(msg) {
@@ -1331,6 +1376,31 @@ document.addEventListener('keydown', e => {
     else hidePanel();
   } else if (e.key === 'Enter' && !e.shiftKey && e.target === inputEl) { e.preventDefault(); submit(); }
   else if (e.key === 'ArrowUp' && e.target === inputEl && !inputEl.value && lastUserPrompt) { inputEl.value = lastUserPrompt; resizeInput(); syncControls(); }
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.activeSession && !busy && panelMode !== 'search') {
+    const next = changes.activeSession.newValue;
+    if (next && Array.isArray(next.history)) {
+      const sameLen = next.history.length === history.length && next.chatId === currentChatId;
+      if (!sameLen) {
+        currentChatId = next.chatId || '';
+        history = [...next.history];
+        if (history.length) renderSavedHistory(history);
+        else { threadEl.replaceChildren(); homeHero.hidden = false; }
+        syncControls();
+      }
+    }
+  }
+  if (changes.recentChats && Array.isArray(changes.recentChats.newValue)) {
+    recentChats = changes.recentChats.newValue;
+    if (currentView === 'history') renderHistoryList();
+  }
+  if (changes.themeMode && changes.themeMode.newValue) {
+    themeMode = changes.themeMode.newValue;
+    applyTheme();
+  }
 });
 
 window.addEventListener('pagehide', () => { stopVoice(); disconnect(); });

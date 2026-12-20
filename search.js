@@ -259,16 +259,25 @@
     }
   }
 
-  function hidePanel() {
-    if (!current || !current.open) return;
-    current.open = false;
-    applyLayout(current.width, false);
+  function notifyGlobalState(open) {
+    try { chrome.runtime.sendMessage({ type: 'glint-panel-state', open: !!open }).catch(() => {}); } catch {}
   }
 
-  function showExisting() {
+  function hidePanel(notifyGlobal = true) {
+    if (!current || !current.open) {
+      if (notifyGlobal) notifyGlobalState(false);
+      return;
+    }
+    current.open = false;
+    applyLayout(current.width, false);
+    if (notifyGlobal) notifyGlobalState(false);
+  }
+
+  function showExisting(notifyGlobal = false) {
     if (!current) return;
     current.open = true;
     applyLayout(current.width, true);
+    if (notifyGlobal) notifyGlobalState(true);
     try {
       current.port?.postMessage({
         type: 'shown',
@@ -395,15 +404,35 @@
   }
 
   function togglePanel() {
-    if (!current) show();
-    else if (current.open) hidePanel();
-    else showExisting();
+    if (!current) { show(); notifyGlobalState(true); }
+    else if (current.open) hidePanel(true);
+    else showExisting(true);
   }
 
-  // Receive toggle commands from toolbar click or global Alt+G shortcut.
+  function pushLiveContext() {
+    if (!current?.port || !current.open) return;
+    try {
+      if (current.mode === 'search') {
+        current.port.postMessage({ type: 'context', mode: 'search', results: extractResults() });
+      } else {
+        current.port.postMessage({ type: 'context', mode: 'page', pageContext: extractPageContext() });
+      }
+    } catch {}
+  }
+
+  // Receive persistent open/close & toggle commands from background worker.
   chrome.runtime.onMessage.addListener((msg, sender) => {
-    if (sender.id === chrome.runtime.id && msg?.type === 'vela-toggle') {
+    if (sender.id !== chrome.runtime.id || !msg) return;
+    if (msg.type === 'vela-toggle') {
       togglePanel();
+    } else if (msg.type === 'glint-set-open') {
+      if (msg.open) {
+        if (!current) show();
+        else if (!current.open) showExisting(false);
+        else pushLiveContext();
+      } else {
+        hidePanel(false);
+      }
     }
   });
 
@@ -476,6 +505,18 @@
     }
   });
 
+  // Update attached page context automatically on SPA route changes & tab visibility
+  let lastSeenUrl = location.href;
+  function checkSpaUrl() {
+    if (location.href !== lastSeenUrl) {
+      lastSeenUrl = location.href;
+      setTimeout(pushLiveContext, 250);
+    }
+  }
+  window.addEventListener('popstate', checkSpaUrl);
+  window.addEventListener('hashchange', checkSpaUrl);
+  window.navigation?.addEventListener('navigatesuccess', checkSpaUrl);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pushLiveContext(); });
   window.addEventListener('pagehide', dismiss);
 
   if (isSearchPage()) {
