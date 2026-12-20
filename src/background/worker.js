@@ -841,17 +841,18 @@ function execPageActionFn(act) {
 
   const target = document.querySelector(`[data-glint-id="${Number(act.id)}"]`);
   if (!target) return { ok: false, error: 'Элемент не найден на странице.' };
+  const allowSpot = act?.showHighlight !== false;
   target.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
   if (kind === 'highlight') {
-    showSpot(target, act.label || 'Здесь', 9000);
+    if (allowSpot) showSpot(target, act.label || 'Здесь', 9000);
     return { ok: true, text: (target.innerText || target.textContent || '').trim().slice(0, 80) };
   }
 
   if (kind === 'click') {
     const text = (target.innerText || target.textContent || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
     const href = target.tagName === 'A' ? (target.href || '') : '';
-    showSpot(target, act.label || text || 'Нажимаю…', 2600);
+    if (allowSpot) showSpot(target, act.label || text || 'Нажимаю…', 2600);
     return new Promise(resolve => {
       setTimeout(() => {
         try {
@@ -861,14 +862,14 @@ function execPageActionFn(act) {
         } catch (e) {
           resolve({ ok: false, error: e?.message || 'Не удалось нажать.' });
         }
-      }, 240);
+      }, allowSpot ? 240 : 60);
     });
   }
 
   if (kind === 'type') {
     if (isSensitive(target)) return { ok: false, error: 'Поля паролей и карт заблокированы для безопасности.' };
     const val = String(act.text ?? '');
-    showSpot(target, act.label || 'Заполняю поле…', 2600);
+    if (allowSpot) showSpot(target, act.label || 'Заполняю поле…', 2600);
     try {
       target.focus({ preventScroll: true });
       if (target.isContentEditable) {
@@ -896,7 +897,7 @@ function execPageActionFn(act) {
     const wanted = String(act.value ?? '').trim().toLowerCase();
     const opt = [...target.options].find(o => o.value.toLowerCase() === wanted || o.textContent.trim().toLowerCase().includes(wanted));
     if (!opt) return { ok: false, error: 'Нужный вариант в списке не найден.' };
-    showSpot(target, act.label || opt.textContent.trim(), 2600);
+    if (allowSpot) showSpot(target, act.label || opt.textContent.trim(), 2600);
     target.value = opt.value;
     target.dispatchEvent(new Event('input', { bubbles: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));

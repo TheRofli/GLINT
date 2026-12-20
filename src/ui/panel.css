@@ -839,7 +839,7 @@ footer { flex: none; position: relative; padding: 6px 14px 16px; }
 .agentToggle {
   display: inline-flex; align-items: center; gap: 5px;
   height: 36px; padding: 0 11px; border-radius: 999px;
-  font-size: 12px; font-variation-settings: "wght" 560, "wdth" 98;
+  font-size: 12px; font-weight: 700; font-variation-settings: "wght" 700, "wdth" 102;
   color: var(--md-on-surface-var); background: var(--md-surface-highest);
   border: 1px solid transparent; flex: none;
   transition: border-radius 0.28s var(--m3-spring), background-color 0.16s var(--m3-quick), border-color 0.16s var(--m3-quick), color 0.16s var(--m3-quick);

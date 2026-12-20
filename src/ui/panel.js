@@ -89,6 +89,7 @@ let autoSend = true;
 let voiceProvider = 'auto'; // 'auto' | 'groq' | 'gemini' | 'windows'
 let nextAskShopping = false;
 let agentMode = false;
+let agentHighlight = true;
 let agentAborted = false;
 let lastAskedUrl = '';
 let systemDark = true;
@@ -1692,7 +1693,11 @@ async function runAgentLoop() {
         markAgentStepRow(stepRow, actionDesc, '');
       }
 
-      const execRes = await sendRuntimeAsync({ type: 'glint-agent-exec', tabId: snap.tabId, action: plan });
+      const execRes = await sendRuntimeAsync({
+        type: 'glint-agent-exec',
+        tabId: snap.tabId,
+        action: { ...plan, showHighlight: agentHighlight },
+      });
       if (execRes?.ok) {
         markAgentStepRow(stepRow, actionDesc, 'done');
         stepsLog.push(`Выполнено: ${actionDesc}` + (execRes.text ? ` («${execRes.text}»)` : ''));
@@ -2130,9 +2135,10 @@ async function loadPrefs() {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
       'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode',
+      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight',
     ]);
     if (typeof p.agentMode === 'boolean') agentMode = p.agentMode;
+    if (typeof p.agentHighlight === 'boolean') agentHighlight = p.agentHighlight;
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
     if (p.voiceCache && typeof p.voiceCache === 'object') {
       voiceState = { groq_connected: !!p.voiceCache.groq_connected, groq_hint: p.voiceCache.groq_hint || '' };
@@ -2172,6 +2178,7 @@ async function loadPrefs() {
   attached = attachByDefault;
   $('#pref-autosend').checked = autoSend;
   $('#pref-context').checked = attachByDefault;
+  $('#pref-agent-highlight').checked = agentHighlight;
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
@@ -2539,6 +2546,7 @@ $('#btn-groq-disconnect').addEventListener('click', () => run('voice_config', { 
 
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
+$('#pref-agent-highlight').addEventListener('change', e => { agentHighlight = !!e.target.checked; chrome.storage.local.set({ agentHighlight }).catch(() => {}); });
 
 voiceBtn.addEventListener('mousedown', e => e.preventDefault());
 voiceBtn.addEventListener('click', toggleVoice);
