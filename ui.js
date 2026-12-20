@@ -1,5 +1,5 @@
 'use strict';
-// Local Material Design 3 vector icons & Vela angular Gemini-violet mark. Zero CDN.
+// Local minimal vector icons & floating Vela ring mark. Zero CDN.
 
 function makeSvg(size, viewBox = '0 0 24 24') {
   const ns = 'http://www.w3.org/2000/svg';
@@ -12,30 +12,44 @@ function makeSvg(size, viewBox = '0 0 24 24') {
 }
 
 function searchIcon(name, size = 18) {
-  // Angular 4-point faceted Gemini diamond-star matching icon128.png
+  // Calm floating lavender-violet ring mark matching the transparent toolbar icon
   if (name === 'velaMark' || name === 'pixelSpark') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
-    const facets = [
-      ['12,12 8.9,8.9 12,1.5', '#ffffff'],
-      ['12,12 12,1.5 15.1,8.9', '#ede6ff'],
-      ['12,12 15.1,8.9 22.5,12', '#d7b8ff'],
-      ['12,12 22.5,12 15.1,15.1', '#c78cff'],
-      ['12,12 15.1,15.1 12,22.5', '#f472b6'],
-      ['12,12 12,22.5 8.9,15.1', '#d8b4fe'],
-      ['12,12 8.9,15.1 1.5,12', '#a78bfa'],
-      ['12,12 1.5,12 8.9,8.9', '#818cf8'],
-    ];
-    for (const [points, fill] of facets) {
-      const poly = document.createElementNS(ns, 'polygon');
-      poly.setAttribute('points', points);
-      poly.setAttribute('fill', fill);
-      svg.append(poly);
+    const ring = document.createElementNS(ns, 'circle');
+    ring.setAttribute('cx', '12');
+    ring.setAttribute('cy', '12');
+    ring.setAttribute('r', '8.2');
+    ring.setAttribute('fill', 'none');
+    ring.setAttribute('stroke', 'currentColor');
+    ring.setAttribute('stroke-width', '2.1');
+    const dot = document.createElementNS(ns, 'circle');
+    dot.setAttribute('cx', '15');
+    dot.setAttribute('cy', '8.8');
+    dot.setAttribute('r', '1.45');
+    dot.setAttribute('fill', 'currentColor');
+    svg.append(ring, dot);
+    return svg;
+  }
+
+  if (name === 'dots') {
+    const { ns, svg } = makeSvg(size, '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    for (const cx of [6, 12, 18]) {
+      const c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', String(cx));
+      c.setAttribute('cy', '12');
+      c.setAttribute('r', '1.5');
+      svg.append(c);
     }
-    // Crisp small angular diamond satellite
-    const sat = document.createElementNS(ns, 'polygon');
-    sat.setAttribute('points', '19.4,2.2 20.1,3.9 21.8,4.6 20.1,5.3 19.4,7 18.7,5.3 17,4.6 18.7,3.9');
-    sat.setAttribute('fill', '#f9a8d4');
-    svg.append(sat);
+    return svg;
+  }
+
+  if (name === 'github') {
+    const { ns, svg } = makeSvg(size, '0 0 24 24');
+    svg.setAttribute('fill', 'currentColor');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M12 2.2a9.8 9.8 0 0 0-3.1 19.1c.5.1.7-.2.7-.5v-1.8c-2.7.6-3.3-1.2-3.3-1.2-.4-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.4 1.1 3 .8.1-.6.3-1.1.6-1.3-2.2-.3-4.5-1.1-4.5-4.9 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.3.2 2.3.1 2.6.6.7 1 1.6 1 2.7 0 3.8-2.3 4.6-4.5 4.9.4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A9.8 9.8 0 0 0 12 2.2Z');
+    svg.append(p);
     return svg;
   }
 
@@ -87,37 +101,39 @@ function searchIcon(name, size = 18) {
 
   const paths = {
     back: 'M19 12H5 M12 19l-7-7 7-7',
-    check: 'm5 12 5 5L20 7',
-    temp: 'M7 3.4A9.2 9.2 0 0 1 11 2.5 M15 3a9 9 0 0 1 4.5 3.6 M21 10.4a9 9 0 0 1-.7 5.5 M18 19a9 9 0 0 1-5.3 2 M9 20.6 3 21l1.2-5 M3 12.5a9 9 0 0 1 1.2-5.2',
-    open: 'M14 4h6v6 M20 4 10 14 M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5',
-    close: 'M5.5 5.5 18.5 18.5 M18.5 5.5 5.5 18.5',
-    collapse: 'M13 6l6 6-6 6 M5 6l6 6-6 6',
-    send: 'M12 20V4m-7 7 7-7 7 7',
-    stop: 'M6 6h12v12H6z',
+    close: 'M6 6 18 18 M18 6 6 18',
+    plus: 'M12 5v14 M5 12h14',
+    chevronRight: 'm9 6 6 6-6 6',
+    stop: 'M7 7h10v10H7z',
+    mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z M5 11a7 7 0 0 0 14 0 M12 18v3 M9 21h6',
     copy: 'M9 8h10q2 0 2 2v10q0 1-2 1H9q-1 0-1-2V10q0-2 1-2z M4 16q-1 0-1-2V5q0-2 2-2h10q1 0 1 1',
     tick: 'm4 12 5 5L20 6',
     retry: 'M4 10a8 8 0 1 1 1 7 M4 4v6h6',
-    clear: 'M12 5v14 M5 12h14',
-    plug: 'M12 22v-5 M9 8V2 M15 8V2 M18 8v5a6 6 0 0 1-12 0V8z',
-    context: 'M4 6h16 M4 12h16 M4 18h10',
+    edit: 'M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
+    down: 'M12 5v14 m-6-6 6 6 6-6',
+    refresh: 'M21 12a9 9 0 1 1-2.6-6.4 M21 3v6h-6',
+    globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M3.6 9h16.8 M3.6 15h16.8 M12 3a14 14 0 0 1 0 18 M12 3a14 14 0 0 0 0 18',
+    search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z m5 12 4 4',
+    play: 'M7 4v16l13-8Z',
+    history: 'M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l3 2',
+    sliders: 'M4 6h10 M18 6h2 M4 12h4 M12 12h8 M4 18h12 M14 4v4 M8 10v4 M16 16v4',
+    trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13',
+    page: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h4',
     sun: 'M12 3v2 M12 19v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M3 12h2 M19 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4 M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
     moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z',
     auto: 'M12 3a9 9 0 1 0 0 18V3z',
     expand: 'M15 3h6v6 M9 21H3v-6 M21 3l-7 7 M3 21l7-7',
     shrink: 'M4 14h6v6 M20 10h-6V4 M14 10l7-7 M3 21l7-7',
-    edit: 'M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
-    down: 'M12 5v14 m-6-6 6 6 6-6',
-    refresh: 'M21 12a9 9 0 1 1-2.6-6.4 M21 3v6h-6',
   };
 
   const { ns, svg } = makeSvg(size, '0 0 24 24');
   svg.setAttribute('fill', name === 'stop' ? 'currentColor' : 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.9');
+  svg.setAttribute('stroke-width', name === 'plus' || name === 'chevronRight' ? '1.9' : '1.75');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   const p = document.createElementNS(ns, 'path');
-  p.setAttribute('d', paths[name] || paths.clear);
+  p.setAttribute('d', paths[name] || paths.plus);
   svg.append(p);
   return svg;
 }

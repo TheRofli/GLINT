@@ -116,59 +116,44 @@
       gap: 7px;
       white-space: nowrap;
       cursor: pointer;
-      font: 600 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      font: 550 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
       letter-spacing: -0.01em;
-      color: #2b1d52;
-      background: #efe8ff;
-      border: 1px solid rgba(124, 92, 246, 0.34);
-      border-radius: 14px;
+      color: #2b2340;
+      background: rgba(167, 139, 250, 0.12);
+      border: 1px solid rgba(132, 104, 246, 0.28);
+      border-radius: 999px;
       transition:
-        border-radius 0.38s linear(0, .02, .07, .15, .25 7.8%, .65 15.5%, .81, .93, 1.015, 1.07 29.9%, 1.09, 1.092 38.3%, 1.015 55.9%, .99 66.2%, 1),
         background-color 0.16s ease,
         border-color 0.16s ease,
-        box-shadow 0.2s ease,
         color 0.16s ease;
     }
-    button::after {
-      content: "";
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      background: currentColor;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.15s ease;
-    }
-    button:hover::after { opacity: 0.08; }
-    button:active { border-radius: 8px; }
-    button:active::after { opacity: 0.12; }
     button:hover {
-      border-radius: 999px;
-      border-color: #8b5cf6;
-      box-shadow: 0 2px 10px rgba(139, 92, 246, 0.22);
+      background: rgba(132, 104, 246, 0.2);
+      border-color: rgba(132, 104, 246, 0.5);
     }
+    button:active { opacity: 0.85; }
     button[aria-expanded="true"] {
-      border-radius: 999px;
       color: #fff;
-      background: linear-gradient(135deg, #5b6bff 0%, #8b5cf6 52%, #e048b8 100%);
+      background: #8468f6;
       border-color: transparent;
-      box-shadow: 0 3px 14px rgba(139, 92, 246, 0.34);
     }
     :host([dark]) button {
-      color: #e9ddff;
-      background: #231d36;
-      border-color: rgba(183, 148, 246, 0.36);
+      color: #e8e6f2;
+      background: rgba(167, 139, 250, 0.12);
+      border-color: rgba(167, 139, 250, 0.3);
     }
     :host([dark]) button:hover {
-      border-color: #b794f6;
-      box-shadow: 0 2px 14px rgba(139, 92, 246, 0.28);
+      background: rgba(167, 139, 250, 0.22);
+      border-color: rgba(167, 139, 250, 0.55);
     }
     :host([dark]) button[aria-expanded="true"] {
       color: #fff;
-      background: linear-gradient(135deg, #5b6bff 0%, #8b5cf6 52%, #e048b8 100%);
+      background: #8468f6;
       border-color: transparent;
     }
-    button:focus-visible { outline: 2px solid #b794f6; outline-offset: 2px; }
+    svg { color: #a78bfa; flex: none; }
+    button[aria-expanded="true"] svg { color: #fff; }
+    button:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
     .dot {
       width: 5px;
       height: 5px;
@@ -323,7 +308,7 @@
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
     frame.title = 'Vela — AI-панель';
-    frame.allow = 'clipboard-write';
+    frame.allow = 'clipboard-write; microphone';
     frame.referrerPolicy = 'no-referrer';
 
     const handle = document.createElement('div');
@@ -341,8 +326,8 @@
         z-index: 2147483646 !important;
         inset: 0 0 0 auto !important;
         width: min(100vw, var(--panel-w)) !important;
-        background: ${isDark() ? '#0e0d14' : '#faf8ff'} !important;
-        box-shadow: -8px 0 32px rgba(0, 0, 0, 0.34) !important;
+        background: ${isDark() ? '#25252b' : '#ffffff'} !important;
+        box-shadow: -4px 0 24px rgba(0, 0, 0, 0.28) !important;
         transform: translateX(100%) !important;
         transition: transform 0.28s cubic-bezier(0.05, 0.7, 0.1, 1) !important;
         pointer-events: none !important;
@@ -372,7 +357,7 @@
       }
       .resize-handle:hover::after,
       :host(.resizing) .resize-handle::after {
-        background: linear-gradient(180deg, #5b6bff, #8b5cf6, #e048b8);
+        background: rgba(167, 139, 250, 0.65);
       }
       @media (max-width: 700px) {
         :host { width: 100vw !important; }
