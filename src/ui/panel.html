@@ -14,6 +14,7 @@
     <div class="headLeft">
       <button id="backBtn" class="iconBtn m3-layer" type="button" title="Назад" aria-label="Назад" hidden></button>
       <button id="newChatTopBtn" class="iconBtn m3-layer" type="button" title="Новый чат" aria-label="Новый чат"></button>
+      <button id="restorePrevChatBtn" class="iconBtn m3-layer" type="button" title="Вернуть прошлый чат" aria-label="Вернуть прошлый чат" hidden></button>
       <span id="viewTitle" class="viewTitle" hidden></span>
     </div>
     <div class="headRight">
@@ -141,6 +142,13 @@
             <span class="m3-track"><span class="m3-handle"></span></span>
           </span>
         </label>
+        <label class="switchRow">
+          <span>Отдельный чат для каждой вкладки</span>
+          <span class="m3-switch">
+            <input id="pref-per-tab-chat" type="checkbox">
+            <span class="m3-track"><span class="m3-handle"></span></span>
+          </span>
+        </label>
       </div>
     </div>
 
@@ -166,6 +174,15 @@
         <p class="cardHint" id="hint-gigaam">Локальная офлайн-модель от Сбера (INT8, ~200 МБ). Точное распознавание RU + EN с пунктуацией без API-ключей.</p>
         <div class="cardActions" id="actions-gigaam-install">
           <button id="btn-gigaam-install" class="primaryBtn m3-layer" type="button">Скачать модель (~200 МБ)</button>
+        </div>
+        <div id="gigaamProgressWrap" class="m3-progress-wrap" hidden>
+          <div class="m3-progress-head">
+            <span id="gigaamProgressLabel" class="m3-progress-label">Подготовка…</span>
+            <span id="gigaamProgressPct" class="m3-progress-pct">0%</span>
+          </div>
+          <div id="gigaamProgressBar" class="m3-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="gigaamProgressFill" class="m3-progress-fill"></div>
+          </div>
         </div>
         <p class="cardFeedback" id="gigaamFeedback" hidden></p>
         <div class="cardActions" id="actions-gigaam-ready" hidden>

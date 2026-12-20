@@ -136,6 +136,7 @@ function searchIcon(name, size = 18) {
 
   const paths = {
     back: 'M19 12H5 M12 19l-7-7 7-7',
+    restoreChat: 'M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
     close: 'M6 6 18 18 M18 6 6 18',
     plus: 'M12 5v14 M5 12h14',
     chevronRight: 'm9 6 6 6-6 6',

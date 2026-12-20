@@ -94,12 +94,53 @@ class Problem(Exception):
     pass
 
 
+PROTO_OUT = None
+EMIT_LOCK = threading.Lock()
+
+
 def emit(kind, **fields):
     data = json.dumps(dict(type=kind, **fields), ensure_ascii=False).encode('utf-8')
     if len(data) > 1_000_000:
         raise Problem('size')
-    sys.stdout.buffer.write(struct.pack('<I', len(data)) + data)
-    sys.stdout.buffer.flush()
+    packet = struct.pack('<I', len(data)) + data
+    with EMIT_LOCK:
+        out = PROTO_OUT if PROTO_OUT is not None else sys.stdout.buffer
+        out.write(packet)
+        out.flush()
+
+
+def _isolate_protocol_stdout():
+    """Reserve OS fd 1 exclusively for binary Native Messaging frames so pip/tqdm/hf never corrupt stdout."""
+    global PROTO_OUT
+    if PROTO_OUT is not None:
+        return
+    try:
+        dup_fd = os.dup(1)
+        if msvcrt is not None:
+            msvcrt.setmode(dup_fd, os.O_BINARY)
+        PROTO_OUT = os.fdopen(dup_fd, 'wb', buffering=0)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, 1)
+        finally:
+            os.close(devnull)
+        sys.stdout = sys.stderr
+    except OSError:
+        PROTO_OUT = None
+
+
+def _dir_bytes(path):
+    total = 0
+    try:
+        for p in Path(path).rglob('*'):
+            try:
+                if p.is_file():
+                    total += p.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
 
 
 @contextmanager
@@ -1404,28 +1445,79 @@ def handle_voice_config(msg):
             save_vault(vault)
             return emit('voice_ready', voice=voice_summary(vault))
     if action == 'install_gigaam':
-        emit('stage', text='Проверяю движок onnx-asr…')
+        os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
+        os.environ['TQDM_DISABLE'] = '1'
+        emit('progress', pct=2, text='Проверяю движок onnx-asr…')
         try:
             import onnx_asr  # noqa: F401
         except ImportError:
-            emit('stage', text='Устанавливаю onnx-asr (CPU)…')
+            emit('progress', pct=5, text='Устанавливаю onnx-asr (CPU)…')
             try:
-                subprocess.run(
-                    [sys.executable, '-m', 'pip', 'install', '--quiet', '--disable-pip-version-check', 'onnx-asr[cpu,hub]'],
-                    check=True,
-                    timeout=300,
+                proc = subprocess.Popen(
+                    [
+                        sys.executable, '-m', 'pip', 'install',
+                        '--no-input', '--only-binary=:all:',
+                        '--disable-pip-version-check', '--no-warn-script-location',
+                        'onnx-asr[cpu,hub]',
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
                 )
-            except Exception:
+                deadline = time.monotonic() + 240
+                pct = 5
+                for raw_line in proc.stdout or ():
+                    if time.monotonic() > deadline:
+                        proc.kill()
+                        raise Problem('voice_install')
+                    line = raw_line.strip()
+                    if line.startswith(('Collecting ', 'Downloading ', 'Using cached ')):
+                        pct = min(30, pct + 2)
+                        pkg = line.split()[1].split('>=')[0].split('<')[0].split('==')[0][:28]
+                        emit('progress', pct=pct, text=f'Устанавливаю {pkg}…')
+                    elif line.startswith('Installing collected packages'):
+                        pct = max(pct, 32)
+                        emit('progress', pct=pct, text='Распаковываю зависимости…')
+                rc = proc.wait(timeout=max(5, int(deadline - time.monotonic())))
+                if rc != 0:
+                    log_diag('onnx_asr_pip_failed', f'rc={rc}')
+                    raise Problem('voice_install')
+            except Problem:
+                raise
+            except Exception as ex:
+                log_diag('onnx_asr_pip_error', type(ex).__name__)
                 raise Problem('voice_install') from None
         GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
-        emit('stage', text='Скачиваю GigaAM-v4 RNN-T (INT8)…')
+        emit('progress', pct=36, text='Скачиваю GigaAM-v4 RNN-T (INT8)…')
+        stop_evt = threading.Event()
+
+        def _monitor_dl():
+            last_key = None
+            while not stop_evt.wait(0.25):
+                mb = _dir_bytes(GIGAAM_DIR) / (1024 * 1024)
+                pct = min(96, 36 + int((mb / 240.0) * 60))
+                key = (pct, int(mb))
+                if key != last_key and mb >= 1:
+                    last_key = key
+                    emit('progress', pct=pct, text=f'Скачиваю GigaAM-v4 RNN-T… {mb:.0f} МБ')
+
+        mon = threading.Thread(target=_monitor_dl, daemon=True)
+        mon.start()
         try:
             _model, chosen_id = _load_gigaam_model()
             (GIGAAM_DIR / 'ready.json').write_text(json.dumps({'model': chosen_id}, ensure_ascii=False), encoding='utf-8')
         except Problem:
             raise
-        except Exception:
+        except Exception as ex:
+            log_diag('gigaam_download_error', type(ex).__name__)
             raise Problem('voice_install') from None
+        finally:
+            stop_evt.set()
+            mon.join(timeout=1.0)
+        emit('progress', pct=100, text='Готово!')
         with locked():
             vault = load_vault()
             voice = vault.setdefault('voice', {})
@@ -2868,6 +2960,7 @@ def main():
     if msvcrt is not None:
         msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
         msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+    _isolate_protocol_stdout()
     try:
         size = struct.unpack('<I', read_exact(4))[0]
         if size > MAX_PAYLOAD:

@@ -399,8 +399,41 @@ class Agent50Tests(unittest.TestCase):
             self.assertEqual(fake_vault['voice']['groq_api_key'], 'gsk_123')
             self.assertEqual(fake_vault['voice']['gigaam_model'], 'gigaam-v4-e2e-rnnt')
             self.assertTrue((gdir / 'ready.json').exists())
+            self.assertTrue(any(k == 'progress' and kw.get('pct') == 100 for k, kw in emitted))
             self.assertEqual(emitted[-1][0], 'voice_ready')
             self.assertTrue(emitted[-1][1]['voice']['gigaam_installed'])
+
+    def test_47b_install_gigaam_missing_onnx_uses_piped_popen(self):
+        emitted = []
+        fake_vault = make_vault(voice={})
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = ['Collecting onnx-asr\n', 'Downloading onnxruntime\n', 'Installing collected packages: onnx-asr\n']
+        fake_proc.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = Path(tmp) / 'gigaam'
+            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
+                 mock.patch.dict(sys.modules, {'onnx_asr': None}), \
+                 mock.patch.object(bridge.subprocess, 'Popen', return_value=fake_proc) as mock_popen, \
+                 mock.patch.object(bridge, '_load_gigaam_model', return_value=(mock.MagicMock(), 'gigaam-v4-e2e-rnnt')), \
+                 mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
+                 mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
+                 mock.patch.object(bridge, 'save_vault'), \
+                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+                bridge.handle_voice_config({'action': 'install_gigaam'})
+        self.assertEqual(mock_popen.call_args.kwargs['stdin'], bridge.subprocess.DEVNULL)
+        self.assertEqual(mock_popen.call_args.kwargs['stdout'], bridge.subprocess.PIPE)
+        self.assertTrue(any(k == 'progress' and 6 <= kw.get('pct', 0) <= 34 for k, kw in emitted))
+        self.assertTrue(any(k == 'progress' and kw.get('pct') == 100 for k, kw in emitted))
+
+    def test_47c_emit_writes_to_proto_out_when_set(self):
+        import io
+        buf = io.BytesIO()
+        with mock.patch.object(bridge, 'PROTO_OUT', buf):
+            bridge.emit('progress', pct=42, text='ok')
+        raw = buf.getvalue()
+        length = int.from_bytes(raw[:4], 'little')
+        payload = json.loads(raw[4:4 + length].decode('utf-8'))
+        self.assertEqual(payload, {'type': 'progress', 'pct': 42, 'text': 'ok'})
 
     def test_48_remove_gigaam_deletes_dir_and_keeps_groq(self):
         emitted = []

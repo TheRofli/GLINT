@@ -61,6 +61,7 @@ const inputEl = $('#promptInput');
 const composerWave = $('#composerWave');
 const agentToggleBtn = $('#agentToggleBtn');
 const newChatTopBtn = $('#newChatTopBtn');
+const restorePrevChatBtn = $('#restorePrevChatBtn');
 const voiceBtn = $('#voiceBtn');
 const sendBtn = $('#send');
 const scrollDownBtn = $('#scrollDownBtn');
@@ -71,6 +72,8 @@ let hostKind = 'overlay'; // 'sidepanel' | 'overlay' | 'window'
 let displayMode = 'sidepanel';
 let voiceState = { groq_connected: false, groq_hint: '', gigaam_installed: false, gigaam_model: '' };
 let wire = null;
+let voiceInstallWire = null;
+let voiceInstalling = false;
 let busy = '';
 let lastOp = '';
 let statusSynced = false;
@@ -94,6 +97,9 @@ let agentHighlight = true;
 let agentFast = true;
 let agentAuto = true;
 let agentAborted = false;
+let perTabChat = false;
+let tabSessions = {};
+let prevTabChat = null;
 let lastAskedUrl = '';
 let systemDark = true;
 let themeMode = 'dark';
@@ -143,6 +149,7 @@ function el(tag, cls, text) {
 // Immediately hydrate icons
 $('#backBtn').append(searchIcon('back', 18));
 newChatTopBtn.append(searchIcon('plus', 18));
+restorePrevChatBtn.append(searchIcon('restoreChat', 17));
 $('#menuBtn').append(searchIcon('dots', 18));
 $('#closeBtn').append(searchIcon('close', 17));
 $('#plusBtn').append(searchIcon('plus', 19));
@@ -425,6 +432,7 @@ function setView(view, tab) {
   settingsView.hidden = view !== 'settings';
   backBtn.hidden = view === 'chat';
   newChatTopBtn.hidden = view !== 'chat';
+  updateRestorePrevBtn();
   viewTitleEl.hidden = view === 'chat';
   viewTitleEl.textContent = view === 'history' ? 'История' : (view === 'settings' ? 'Настройки' : '');
   $('#composerFooter').hidden = view !== 'chat';
@@ -661,10 +669,26 @@ function setGigaamFeedback(text = '', kind = '') {
   box.className = 'cardFeedback' + (kind ? ' ' + kind : '');
 }
 
+function setGigaamProgress(active, pct = 0, label = '') {
+  const wrap = $('#gigaamProgressWrap');
+  if (!wrap) return;
+  wrap.hidden = !active;
+  if (!active) return;
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const fill = $('#gigaamProgressFill');
+  const pctEl = $('#gigaamProgressPct');
+  const bar = $('#gigaamProgressBar');
+  const lbl = $('#gigaamProgressLabel');
+  if (fill) fill.style.width = p + '%';
+  if (pctEl) pctEl.textContent = p + '%';
+  if (bar) bar.setAttribute('aria-valuenow', String(p));
+  if (lbl && label) lbl.textContent = label;
+}
+
 function updateGigaamUi() {
   const ok = !!voiceState.gigaam_installed;
   const pill = $('#state-gigaam');
-  if (pill) { pill.textContent = ok ? 'Скачана' : 'Не скачана'; pill.classList.toggle('ok', ok); }
+  if (pill) { pill.textContent = ok ? 'Скачана' : (voiceInstalling ? 'Загрузка…' : 'Не скачана'); pill.classList.toggle('ok', ok); }
   const hint = $('#hint-gigaam');
   if (hint) {
     hint.textContent = ok
@@ -676,7 +700,83 @@ function updateGigaamUi() {
   const ready = $('#actions-gigaam-ready');
   if (ready) ready.hidden = !ok;
   const btn = $('#btn-gigaam-install');
-  if (btn && busy !== 'voice_config') { btn.disabled = false; btn.textContent = 'Скачать модель (~200 МБ)'; }
+  if (btn && !voiceInstalling) { btn.disabled = false; btn.textContent = 'Скачать модель (~200 МБ)'; }
+}
+
+function runGigaamTask(action) {
+  if (voiceInstalling) return;
+  voiceInstalling = true;
+  const installBtn = $('#btn-gigaam-install');
+  const removeBtn = $('#btn-gigaam-remove');
+  if (action === 'install_gigaam') {
+    if (installBtn) { installBtn.disabled = true; installBtn.textContent = 'Скачиваю…'; }
+    setGigaamFeedback('');
+    setGigaamProgress(true, 2, 'Проверяю движок onnx-asr…');
+    updateGigaamUi();
+  } else {
+    if (removeBtn) removeBtn.disabled = true;
+    setGigaamFeedback('Удаляю модель…');
+  }
+  let finished = false;
+  const done = () => {
+    finished = true;
+    const old = voiceInstallWire;
+    voiceInstallWire = null;
+    try { old?.disconnect(); } catch {}
+    voiceInstalling = false;
+    if (removeBtn) removeBtn.disabled = false;
+    setGigaamProgress(false);
+    updateGigaamUi();
+  };
+  try {
+    const port = chrome.runtime.connectNative(HOST);
+    voiceInstallWire = port;
+    port.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError;
+      if (voiceInstallWire === port) voiceInstallWire = null;
+      if (!finished) {
+        done();
+        setGigaamFeedback(REASONS.voice_install, 'error');
+      }
+    });
+    port.onMessage.addListener(msg => {
+      if (voiceInstallWire !== port || !msg) return;
+      if (msg.type === 'progress' || msg.type === 'stage') {
+        if (action === 'install_gigaam') {
+          setGigaamProgress(true, msg.pct ?? 10, msg.text || 'Загрузка…');
+        }
+        return;
+      }
+      if (msg.type === 'voice_ready') {
+        done();
+        applyProvidersPayload({ voice: msg.voice });
+        if (msg.action === 'install_gigaam' && msg.voice?.gigaam_installed) {
+          voiceProvider = 'gigaam';
+          chrome.storage.local.set({ voiceProvider }).catch(() => {});
+          setGigaamFeedback('GigaAM-v4 RNN-T готова и выбрана по умолчанию.', 'ok');
+        } else if (msg.action === 'remove_gigaam') {
+          if (voiceProvider === 'gigaam') {
+            voiceProvider = 'auto';
+            chrome.storage.local.set({ voiceProvider }).catch(() => {});
+          }
+          setGigaamFeedback('Модель удалена с диска.', '');
+        }
+        updateGigaamUi();
+        updateGroqUi();
+        if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
+        syncControls();
+        return;
+      }
+      if (msg.type === 'error') {
+        done();
+        setGigaamFeedback(REASONS[msg.code] || REASONS.voice_install, 'error');
+      }
+    });
+    port.postMessage({ op: 'voice_config', action });
+  } catch {
+    done();
+    setGigaamFeedback(REASONS.voice_install, 'error');
+  }
 }
 
 function updateGroqUi() {
@@ -1167,6 +1267,54 @@ function addUserBubble(text, turnIndex) {
   return wrap;
 }
 
+function updateRestorePrevBtn() {
+  if (!restorePrevChatBtn) return;
+  const show =
+    perTabChat &&
+    currentView === 'chat' &&
+    Boolean(prevTabChat?.history?.length) &&
+    (!history.length || prevTabChat.chatId !== currentChatId);
+  restorePrevChatBtn.hidden = !show;
+}
+
+function persistTabSessions() {
+  const entries = Object.entries(tabSessions).sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0)).slice(0, 30);
+  tabSessions = Object.fromEntries(entries);
+  chrome.storage.local.set({ tabSessions }).catch(() => {});
+}
+
+function switchTabChat(nextTabId) {
+  if (!perTabChat || !Number.isInteger(nextTabId) || activeTabId === null || nextTabId === activeTabId || busy) return;
+  const prevKey = String(activeTabId);
+  if (history.length) {
+    const snap = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
+    tabSessions[prevKey] = snap;
+    prevTabChat = { tabId: activeTabId, chatId: currentChatId, history: [...history] };
+  } else {
+    delete tabSessions[prevKey];
+  }
+  activeTabId = nextTabId;
+  const nextSnap = tabSessions[String(nextTabId)];
+  lastAskedUrl = '';
+  lastChips = lastRetryBtn = null;
+  pending = '';
+  problemEl.hidden = true;
+  if (nextSnap && Array.isArray(nextSnap.history) && nextSnap.history.length) {
+    currentChatId = nextSnap.chatId || '';
+    history = [...nextSnap.history];
+    renderSavedHistory(history);
+  } else {
+    currentChatId = '';
+    history = [];
+    threadEl.replaceChildren();
+    homeHero.hidden = false;
+    renderGreetingAndSuggestions();
+  }
+  persistTabSessions();
+  updateRestorePrevBtn();
+  syncControls();
+}
+
 function saveCurrentChat() {
   if (!history.length) return;
   if (!currentChatId) currentChatId = crypto.randomUUID();
@@ -1181,10 +1329,17 @@ function saveCurrentChat() {
     history: history.slice(-20),
   };
   recentChats = [entry, ...recentChats.filter(c => c.id !== currentChatId)].slice(0, 20);
-  chrome.storage.local.set({
-    recentChats,
-    activeSession: { chatId: currentChatId, history: entry.history, updatedAt: entry.updatedAt },
-  }).catch(() => {});
+  if (perTabChat && activeTabId !== null) {
+    tabSessions[String(activeTabId)] = { chatId: currentChatId, history: entry.history, updatedAt: entry.updatedAt };
+    chrome.storage.local.set({ recentChats }).catch(() => {});
+    persistTabSessions();
+  } else {
+    chrome.storage.local.set({
+      recentChats,
+      activeSession: { chatId: currentChatId, history: entry.history, updatedAt: entry.updatedAt },
+    }).catch(() => {});
+  }
+  updateRestorePrevBtn();
 }
 
 function renderHistoryList() {
@@ -1922,13 +2077,22 @@ function submit() {
 function newChat() {
   if (busy === 'ask' || busy === 'agent') stop();
   closePopovers();
+  if (perTabChat && activeTabId !== null) {
+    if (history.length) {
+      prevTabChat = { tabId: activeTabId, chatId: currentChatId, history: [...history] };
+    }
+    delete tabSessions[String(activeTabId)];
+    persistTabSessions();
+  } else {
+    chrome.storage.local.set({ activeSession: { chatId: '', history: [], updatedAt: Date.now() } }).catch(() => {});
+  }
   history = []; currentChatId = ''; pending = ''; lastAskedUrl = '';
   lastChips = lastRetryBtn = null;
   threadEl.replaceChildren();
   problemEl.hidden = true;
-  chrome.storage.local.set({ activeSession: { chatId: '', history: [], updatedAt: Date.now() } }).catch(() => {});
   setView('chat');
   renderGreetingAndSuggestions();
+  updateRestorePrevBtn();
   syncControls();
   inputEl.focus();
 }
@@ -2378,12 +2542,14 @@ async function loadPrefs() {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
       'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast', 'agentAuto',
+      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast', 'agentAuto', 'perTabChat', 'tabSessions',
     ]);
     if (typeof p.agentMode === 'boolean') agentMode = p.agentMode;
     if (typeof p.agentHighlight === 'boolean') agentHighlight = p.agentHighlight;
     if (typeof p.agentFast === 'boolean') agentFast = p.agentFast;
     if (typeof p.agentAuto === 'boolean') agentAuto = p.agentAuto;
+    if (typeof p.perTabChat === 'boolean') perTabChat = p.perTabChat;
+    if (p.tabSessions && typeof p.tabSessions === 'object') tabSessions = { ...p.tabSessions };
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
     if (p.voiceCache && typeof p.voiceCache === 'object') {
       voiceState = {
@@ -2419,10 +2585,19 @@ async function loadPrefs() {
     else voiceProvider = 'auto';
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
     if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
-    if (panelMode !== 'search' && p.activeSession && Array.isArray(p.activeSession.history) && p.activeSession.history.length) {
-      currentChatId = p.activeSession.chatId || '';
-      history = [...p.activeSession.history];
-      renderSavedHistory(history);
+    if (panelMode !== 'search') {
+      if (perTabChat) {
+        const ts = activeTabId !== null ? tabSessions[String(activeTabId)] : null;
+        if (ts && Array.isArray(ts.history) && ts.history.length) {
+          currentChatId = ts.chatId || '';
+          history = [...ts.history];
+          renderSavedHistory(history);
+        }
+      } else if (p.activeSession && Array.isArray(p.activeSession.history) && p.activeSession.history.length) {
+        currentChatId = p.activeSession.chatId || '';
+        history = [...p.activeSession.history];
+        renderSavedHistory(history);
+      }
     }
   } catch {}
   attached = attachByDefault;
@@ -2431,12 +2606,14 @@ async function loadPrefs() {
   $('#pref-agent-highlight').checked = agentHighlight;
   $('#pref-agent-fast').checked = agentFast;
   $('#pref-agent-auto').checked = agentAuto;
+  $('#pref-per-tab-chat').checked = perTabChat;
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
   updateGigaamUi();
   updateGroqUi();
   updateAgentUi();
+  updateRestorePrevBtn();
 }
 
 async function init(msg) {
@@ -2450,6 +2627,7 @@ async function init(msg) {
   searchEngine = msg.engine || 'yandex';
   systemDark = !!msg.dark;
   isWide = !!msg.wide;
+  if (Number.isInteger(msg.tabId)) activeTabId = msg.tabId;
   pageResults = Array.isArray(msg.results) ? msg.results : [];
   pageContext = msg.pageContext || null;
   await loadPrefs();
@@ -2462,7 +2640,13 @@ async function init(msg) {
 
 function applyContextMsg(msg) {
   if (!msg) return;
-  if (Number.isInteger(msg.tabId)) activeTabId = msg.tabId;
+  if (Number.isInteger(msg.tabId)) {
+    if (perTabChat && activeTabId !== null && msg.tabId !== activeTabId) {
+      switchTabChat(msg.tabId);
+    } else {
+      activeTabId = msg.tabId;
+    }
+  }
   if (typeof msg.dark === 'boolean') systemDark = msg.dark;
   if (msg.mode) panelMode = msg.mode;
   if (typeof msg.term === 'string') searchTerm = msg.term;
@@ -2598,6 +2782,19 @@ async function connectToHost() {
 // Event wiring
 backBtn.addEventListener('click', () => setView('chat'));
 newChatTopBtn.addEventListener('click', newChat);
+restorePrevChatBtn.addEventListener('click', () => {
+  if (!prevTabChat?.history?.length || busy) return;
+  currentChatId = prevTabChat.chatId || '';
+  history = [...prevTabChat.history];
+  pending = '';
+  if (activeTabId !== null) {
+    tabSessions[String(activeTabId)] = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
+    persistTabSessions();
+  }
+  renderSavedHistory(history);
+  updateRestorePrevBtn();
+  syncControls();
+});
 $('#closeBtn').addEventListener('click', hidePanel);
 menuBtn.addEventListener('click', e => {
   e.stopPropagation();
@@ -2786,17 +2983,8 @@ $('#btn-gigachat-connect').addEventListener('click', () => {
 });
 $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provider: 'gigachat', connection: providersState.gigachat?.connection }));
 
-$('#btn-gigaam-install').addEventListener('click', () => {
-  const btn = $('#btn-gigaam-install');
-  btn.disabled = true;
-  btn.textContent = 'Устанавливаю…';
-  setGigaamFeedback('Подготавливаю onnx-asr и GigaAM-v4 RNN-T (может занять ~1–2 мин)…');
-  run('voice_config', { action: 'install_gigaam' });
-});
-$('#btn-gigaam-remove').addEventListener('click', () => {
-  setGigaamFeedback('Удаляю модель…');
-  run('voice_config', { action: 'remove_gigaam' });
-});
+$('#btn-gigaam-install').addEventListener('click', () => runGigaamTask('install_gigaam'));
+$('#btn-gigaam-remove').addEventListener('click', () => runGigaamTask('remove_gigaam'));
 $('#btn-groq-connect').addEventListener('click', () => {
   const k = $('#input-groq-key').value.trim();
   if (!k) { setGroqFeedback('Вставь ключ Groq (gsk_…).', 'error'); return; }
@@ -2813,6 +3001,15 @@ $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.targe
 $('#pref-agent-highlight').addEventListener('change', e => { agentHighlight = !!e.target.checked; chrome.storage.local.set({ agentHighlight }).catch(() => {}); });
 $('#pref-agent-fast').addEventListener('change', e => { agentFast = !!e.target.checked; chrome.storage.local.set({ agentFast }).catch(() => {}); });
 $('#pref-agent-auto').addEventListener('change', e => { agentAuto = !!e.target.checked; chrome.storage.local.set({ agentAuto }).catch(() => {}); });
+$('#pref-per-tab-chat').addEventListener('change', e => {
+  perTabChat = !!e.target.checked;
+  chrome.storage.local.set({ perTabChat }).catch(() => {});
+  if (perTabChat && activeTabId !== null && history.length) {
+    tabSessions[String(activeTabId)] = { chatId: currentChatId, history: history.slice(-20), updatedAt: Date.now() };
+    persistTabSessions();
+  }
+  updateRestorePrevBtn();
+});
 
 voiceBtn.addEventListener('mousedown', e => e.preventDefault());
 voiceBtn.addEventListener('click', toggleVoice);
@@ -2843,7 +3040,7 @@ document.addEventListener('keydown', e => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (changes.activeSession && !busy && panelMode !== 'search') {
+  if (changes.activeSession && !perTabChat && !busy && panelMode !== 'search') {
     const next = changes.activeSession.newValue;
     if (next && Array.isArray(next.history)) {
       const sameLen = next.history.length === history.length && next.chatId === currentChatId;
@@ -2866,7 +3063,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-window.addEventListener('pagehide', () => { unloading = true; stopVoice(true); disconnect(); });
+window.addEventListener('pagehide', () => { unloading = true; stopVoice(true); disconnect(); try { voiceInstallWire?.disconnect(); } catch {} });
 applyTheme();
 applyWidthMenu();
 connectToHost().catch(() => setStatus(true, 'Обнови страницу и открой панель заново.'));
