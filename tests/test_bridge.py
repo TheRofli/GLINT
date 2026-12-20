@@ -1,0 +1,176 @@
+import base64
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / 'native'))
+
+import bridge  # noqa: E402
+
+
+def sse_lines(events):
+    lines = []
+    for ev in events:
+        if ev == '[DONE]':
+            lines.append(b'data: [DONE]')
+            lines.append(b'')
+        else:
+            lines.append(b'data: ' + json.dumps(ev, ensure_ascii=False).encode('utf-8'))
+            lines.append(b'')
+    return lines
+
+
+class VaultAndHelpersTests(unittest.TestCase):
+    def test_legacy_vault_migration_and_idempotency(self):
+        legacy = {
+            'host': 'urn:uuid:1234',
+            'client_id': 'cli-1',
+            'sub': 'user-1',
+            'email': 'u@example.com',
+            'connection': 'conn-1',
+            'access_token': 'tok-1',
+            'refresh_token': 'ref-1',
+            'expires': 9999999999,
+        }
+        v = bridge.normalize_vault(legacy)
+        self.assertEqual(v['version'], 2)
+        self.assertEqual(v['providers']['openai']['email'], 'u@example.com')
+        self.assertEqual(v['providers']['anthropic'], {})
+        self.assertEqual(v['providers']['gigachat'], {})
+        # Idempotent
+        self.assertEqual(bridge.normalize_vault(v), v)
+
+    def test_mask_secret(self):
+        self.assertEqual(bridge.mask_secret('sk-ant-api03-abcdef123456'), 'sk-ant-••••3456')
+        self.assertEqual(bridge.mask_secret('sk-1234567890'), 'sk-1••••7890')
+        self.assertEqual(bridge.mask_secret(''), '')
+        self.assertEqual(bridge.mask_secret('abc'), '••••bc')
+
+    def test_normalize_gigachat_key(self):
+        raw = 'client123:secret456'
+        encoded = bridge.normalize_gigachat_key(raw)
+        self.assertEqual(base64.b64decode(encoded).decode('utf-8'), raw)
+        self.assertEqual(bridge.normalize_gigachat_key('Basic ' + encoded), encoded)
+        with self.assertRaises(bridge.Problem):
+            bridge.normalize_gigachat_key('   ')
+
+    def test_parse_gigachat_expiry(self):
+        self.assertAlmostEqual(bridge.parse_gigachat_expiry({'expires_at': 1700000000000}), 1700000000.0)
+        self.assertAlmostEqual(bridge.parse_gigachat_expiry({'expires_at': 1700000000}), 1700000000.0)
+        self.assertGreater(bridge.parse_gigachat_expiry({'expires_in': 1800}), 1000.0)
+
+    def test_error_codes(self):
+        self.assertEqual(bridge.error_code({}, 401), 'login')
+        self.assertEqual(bridge.error_code({}, 429), 'rate')
+        self.assertEqual(bridge.error_code({'type': 'overloaded_error'}, 500), 'server')
+        self.assertEqual(bridge.error_code({'type': 'rate_limit_error'}, 429), 'rate')
+        self.assertEqual(bridge.error_code({'code': 'insufficient_quota'}, 400), 'limit')
+        self.assertEqual(bridge.error_code({'param': 'model'}, 400), 'model')
+        self.assertEqual(bridge.error_code({'message': 'invalid output_config effort'}, 400), 'effort')
+        self.assertEqual(bridge.error_code({'code': 'context_length_exceeded'}, 400), 'size')
+
+    def test_reasoning_levels_helpers(self):
+        self.assertEqual(bridge.anthropic_levels('claude-opus-4-8'), ['low', 'medium', 'high', 'xhigh', 'max'])
+        self.assertEqual(bridge.anthropic_levels('claude-sonnet-4-6'), ['low', 'medium', 'high'])
+        self.assertEqual(bridge.anthropic_levels('claude-haiku-4-5'), [])
+        self.assertEqual(bridge.gigachat_levels('GigaChat-2-Max'), ['low', 'medium', 'high'])
+        self.assertEqual(bridge.gigachat_levels('GigaChat-3-Ultra'), ['low', 'medium', 'high'])
+        self.assertEqual(bridge.gigachat_levels('GigaChat'), [])
+
+
+class RequestBodyTests(unittest.TestCase):
+    def test_openai_anthropic_gigachat_bodies(self):
+        msg = {
+            'model': 'test-model',
+            'effort': 'high',
+            'system': 'Context from search',
+            'input': [
+                {'role': 'user', 'content': 'Hi'},
+                {'role': 'assistant', 'content': 'Hello'},
+                {'role': 'user', 'content': 'Explain'},
+            ],
+        }
+        oa = bridge.request_body(msg)
+        self.assertEqual(oa['instructions'], 'Context from search')
+        self.assertEqual(oa['reasoning'], {'effort': 'high'})
+        self.assertFalse(oa['store'])
+
+        an = bridge.anthropic_request_body(msg)
+        self.assertEqual(an['system'], 'Context from search')
+        self.assertEqual(an['output_config'], {'effort': 'high'})
+        self.assertEqual(an['max_tokens'], 16384)
+
+        gc = bridge.gigachat_request_body(msg)
+        self.assertEqual(gc['messages'][0], {'role': 'system', 'content': 'Context from search'})
+        self.assertEqual(gc['reasoning_effort'], 'high')
+        self.assertEqual(len(gc['messages']), 4)
+
+    def test_invalid_alternation_rejected(self):
+        with self.assertRaises(bridge.Problem):
+            bridge.request_body({'model': 'x', 'input': [{'role': 'user', 'content': 'a'}, {'role': 'user', 'content': 'b'}]})
+
+
+class StreamTests(unittest.TestCase):
+    def collect(self, fn, events):
+        emitted = []
+        with mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
+            fn(sse_lines(events))
+        return emitted
+
+    def test_stream_openai_with_thinking_and_usage(self):
+        out = self.collect(bridge.stream_openai, [
+            {'type': 'response.reasoning_summary_part.added'},
+            {'type': 'response.reasoning_summary_text.delta', 'delta': 'Think '},
+            {'type': 'response.output_text.delta', 'delta': 'Answer'},
+            {'type': 'response.completed', 'response': {'status': 'completed', 'usage': {'input_tokens': 12, 'output_tokens': 34}}},
+        ])
+        self.assertEqual(out[0][0], 'thinking')
+        self.assertEqual(out[1], ('thinking', {'text': 'Think '}))
+        self.assertEqual(out[2], ('delta', {'text': 'Answer'}))
+        self.assertEqual(out[3][0], 'done')
+        self.assertEqual(out[3][1]['usage'], {'input_tokens': 12, 'output_tokens': 34})
+
+    def test_stream_anthropic_with_thinking_and_usage(self):
+        out = self.collect(bridge.stream_anthropic, [
+            {'type': 'message_start', 'message': {'usage': {'input_tokens': 25}}},
+            {'type': 'content_block_start', 'content_block': {'type': 'thinking'}},
+            {'type': 'content_block_delta', 'delta': {'type': 'thinking_delta', 'thinking': 'Hmm'}},
+            {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'Claude '}},
+            {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'reply'}},
+            {'type': 'message_delta', 'usage': {'output_tokens': 18}},
+            {'type': 'message_stop'},
+        ])
+        self.assertIn(('thinking', {'text': 'Hmm'}), out)
+        self.assertIn(('delta', {'text': 'Claude '}), out)
+        self.assertIn(('delta', {'text': 'reply'}), out)
+        done = out[-1]
+        self.assertEqual(done[0], 'done')
+        self.assertEqual(done[1]['usage'], {'input_tokens': 25, 'output_tokens': 18})
+
+    def test_stream_anthropic_interrupted(self):
+        with self.assertRaises(bridge.Problem) as ctx:
+            self.collect(bridge.stream_anthropic, [
+                {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'Partial'}},
+            ])
+        self.assertEqual(str(ctx.exception), 'interrupted')
+
+    def test_stream_gigachat_with_reasoning_and_usage(self):
+        out = self.collect(bridge.stream_gigachat, [
+            {'choices': [{'delta': {'role': 'assistant', 'reasoning_content': 'step 1'}}]},
+            {'choices': [{'delta': {'content': 'Привет, '}}]},
+            {'choices': [{'delta': {'content': 'мир!'}, 'finish_reason': 'stop'}],
+             'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}},
+            '[DONE]',
+        ])
+        self.assertEqual(out[0], ('thinking', {'text': 'step 1'}))
+        self.assertEqual(out[1], ('delta', {'text': 'Привет, '}))
+        self.assertEqual(out[2], ('delta', {'text': 'мир!'}))
+        self.assertEqual(out[3][0], 'done')
+        self.assertEqual(out[3][1]['usage'], {'input_tokens': 10, 'output_tokens': 5})
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,9 +1,12 @@
-"""Local native messaging host. One request per port, never persist a conversation."""
+"""Local native messaging host for OpenAI ChatGPT, Anthropic Claude, and Sber GigaChat.
+
+One request per port; never persists conversations on disk.
+All provider credentials are encrypted in Windows DPAPI inside %LOCALAPPDATA%\\SearchGPTPanel\\account.bin.
+"""
 import base64
 import hashlib
 import hmac
 import json
-import msvcrt
 import os
 import re
 import secrets
@@ -18,23 +21,53 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import jwt
 import requests
-import win32crypt
-import win32event
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - non-Windows test fallback
+    msvcrt = None
+
+try:
+    import jwt
+except ImportError:  # pragma: no cover - allows offline unit tests without PyJWT
+    jwt = None
+
+try:
+    import win32crypt
+    import win32event
+except ImportError:  # pragma: no cover - allows offline unit tests without pywin32
+    win32crypt = None
+    win32event = None
 
 AUTH = 'https://auth.openai.com'
 API = 'https://api.openai.com/v1'
 TOKEN = AUTH + '/api/accounts/oauth/token'
 SCOPE = 'chatgpt.tokens.use.direct'
 DYNAMIC = 'dynamic_agent_client'
-DIRECTORY = Path(os.environ['LOCALAPPDATA']) / 'SearchGPTPanel'
+
+ANTHROPIC_API = 'https://api.anthropic.com/v1'
+ANTHROPIC_VERSION = '2023-06-01'
+
+GIGACHAT_OAUTH = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth'
+GIGACHAT_API = 'https://gigachat.devices.sberbank.ru/api/v1'
+GIGACHAT_SCOPES = ('GIGACHAT_API_PERS', 'GIGACHAT_API_B2B', 'GIGACHAT_API_CORP')
+
+PROVIDERS = ('openai', 'anthropic', 'gigachat')
+PROVIDER_LABELS = {
+    'openai': 'ChatGPT',
+    'anthropic': 'Claude',
+    'gigachat': 'GigaChat',
+}
+
+DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTPanel'
 ACCOUNT = DIRECTORY / 'account.bin'
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
-NET.headers['User-Agent'] = 'SearchGPTPanel/2.0'
-EFFORTS = ('none','minimal','low','medium','high','xhigh','max')
+NET.headers['User-Agent'] = 'SearchAIPanel/1.0'
+EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_PAYLOAD = 2_000_000
+MAX_SYSTEM_CHARS = 12_000
 
 
 class Problem(Exception):
@@ -51,7 +84,7 @@ def emit(kind, **fields):
 
 @contextmanager
 def locked():
-    # Serialize registration and refreshes across simultaneous search tabs.
+    # Serialize registration, connects, and refreshes across simultaneous search tabs.
     handle = win32event.CreateMutex(None, False, r'Local\SearchGPTPanel.OAuth.v2')
     rc = win32event.WaitForSingleObject(handle, 8000)
     if rc not in (0, 128):
@@ -63,20 +96,48 @@ def locked():
         handle.Close()
 
 
-def load():
+def empty_vault():
+    return {'version': 2, 'providers': {p: {} for p in PROVIDERS}}
+
+
+def normalize_vault(raw):
+    """Migrate legacy v2.0 flat OpenAI account dict to multi-provider vault format."""
+    if not isinstance(raw, dict) or not raw:
+        return empty_vault()
+    if isinstance(raw.get('providers'), dict):
+        providers = {}
+        for p in PROVIDERS:
+            entry = raw['providers'].get(p)
+            providers[p] = dict(entry) if isinstance(entry, dict) else {}
+        return {'version': 2, 'providers': providers}
+    # Legacy flat OpenAI dict
+    legacy_keys = ('host', 'client_id', 'sub', 'email', 'connection', 'access_token',
+                   'refresh_token', 'scope', 'expires', 'id_token', 'models')
+    openai = {k: raw[k] for k in legacy_keys if k in raw}
+    return {'version': 2, 'providers': {'openai': openai, 'anthropic': {}, 'gigachat': {}}}
+
+
+def load_vault():
     if not ACCOUNT.exists():
-        return {}
+        return empty_vault()
     try:
         raw = win32crypt.CryptUnprotectData(ACCOUNT.read_bytes(), None, None, None, 1)[1]
-        return json.loads(raw)
+        return normalize_vault(json.loads(raw))
     except Exception:
         raise Problem('storage') from None
 
 
-def save(state):
+def save_vault(vault):
     try:
         DIRECTORY.mkdir(exist_ok=True, parents=True)
-        sealed = win32crypt.CryptProtectData(json.dumps(state).encode(), 'Search GPT Panel', None, None, None, 1)
+        sealed = win32crypt.CryptProtectData(
+            json.dumps(normalize_vault(vault)).encode('utf-8'),
+            'Search AI Panel',
+            None,
+            None,
+            None,
+            1,
+        )
         with tempfile.NamedTemporaryFile(dir=DIRECTORY, delete=False) as f:
             f.write(sealed)
             f.flush()
@@ -86,27 +147,68 @@ def save(state):
         raise Problem('storage') from None
 
 
+def mask_secret(secret):
+    s = (secret or '').strip()
+    if not s:
+        return ''
+    if len(s) <= 8:
+        return '••••' + s[-2:] if len(s) >= 2 else '••••'
+    prefix = s[:7] if s.startswith('sk-ant-') else s[:4] if s.startswith('sk-') else ''
+    return f'{prefix}••••{s[-4:]}'
+
+
+def normalize_gigachat_key(raw_key):
+    """Accept either Base64 Authorization Key or raw 'client_id:client_secret'."""
+    key = (raw_key or '').strip()
+    if key.lower().startswith('basic '):
+        key = key[6:].strip()
+    if not key:
+        raise Problem('auth_key')
+    if ':' in key:
+        return base64.b64encode(key.encode('utf-8')).decode('ascii')
+    # Reject obvious whitespace garbage
+    if re.search(r'\s', key):
+        raise Problem('auth_key')
+    return key
+
+
+def parse_gigachat_expiry(data):
+    """Sber OAuth returns expires_at in ms (>1e12) or seconds, or expires_in."""
+    now = time.time()
+    exp_at = data.get('expires_at')
+    if isinstance(exp_at, (int, float)) and exp_at > 0:
+        return float(exp_at) / 1000.0 if exp_at > 1e12 else float(exp_at)
+    exp_in = data.get('expires_in')
+    if isinstance(exp_in, (int, float)) and exp_in > 0:
+        return now + float(exp_in)
+    return now + 1800.0
+
+
 def error_code(err, status=0):
     if not isinstance(err, dict):
-        err = {'code':err}
-    code = str(err.get('code') or err.get('type') or '')
-    if code in ('subscription_sharing_usage_limit_exceeded','insufficient_quota'):
+        err = {'code': err}
+    code = str(err.get('code') or err.get('type') or '').lower()
+    message = str(err.get('message') or '').lower()
+    if code in ('subscription_sharing_usage_limit_exceeded', 'insufficient_quota'):
         return 'limit'
     if code == 'subscription_sharing_usage_unavailable':
         return 'unavailable'
-    if status == 401 or code in ('invalid_grant','invalid_token','token_expired'):
+    if status == 401 or code in ('invalid_grant', 'invalid_token', 'token_expired', 'authentication_error'):
         return 'login'
-    if status == 429 or code=='rate_limit_exceeded':
+    if status == 429 or code in ('rate_limit_exceeded', 'rate_limit_error'):
         return 'rate'
-    if code in ('model_not_found','model_not_available') or err.get('param')=='model':
-        return 'model'
-    if 'reasoning' in str(err.get('param','')) or 'effort' in str(err.get('message','')).lower():
+    if code in ('overloaded_error', 'api_error') or status in (502, 503, 504, 529):
+        return 'server'
+    if code in ('model_not_found', 'model_not_available', 'not_found_error') or err.get('param') == 'model':
+        if 'model' in message or 'model' in code or err.get('param') == 'model':
+            return 'model'
+    if 'reasoning' in str(err.get('param', '')).lower() or 'effort' in message or 'output_config' in message:
         return 'effort'
-    if code in ('context_length_exceeded','input_too_large'):
+    if code in ('context_length_exceeded', 'input_too_large') or 'context length' in message or 'too many tokens' in message:
         return 'size'
-    if status==403:
+    if status == 403 or code == 'permission_error':
         return 'denied'
-    if status>=500:
+    if status >= 500:
         return 'server'
     return 'request'
 
@@ -115,18 +217,30 @@ def check(r):
     if r.status_code == 200:
         return
     try:
-        err = r.json().get('error', {})
+        payload = r.json()
+        err = payload.get('error', payload) if isinstance(payload, dict) else {}
     except (ValueError, AttributeError):
         err = {}
     raise Problem(error_code(err, r.status_code))
 
 
 def access(data):
-    return {'Authorization':'Bearer ' + data['access_token']}
+    return {'Authorization': 'Bearer ' + data['access_token']}
+
+
+def anthropic_headers(entry, stream=False):
+    h = {
+        'x-api-key': entry['api_key'],
+        'anthropic-version': ANTHROPIC_VERSION,
+        'Content-Type': 'application/json',
+    }
+    if stream:
+        h['Accept'] = 'text/event-stream'
+    return h
 
 
 def exchange(**fields):
-    with NET.post(TOKEN, data=dict(resource=API, **fields), allow_redirects=False, timeout=(12,35)) as res:
+    with NET.post(TOKEN, data=dict(resource=API, **fields), allow_redirects=False, timeout=(12, 35)) as res:
         check(res)
         return res.json()
 
@@ -136,46 +250,57 @@ def verify_id(raw, client, nonce, previous):
         head = jwt.get_unverified_header(raw)
         if head.get('alg') != 'RS256' or not head.get('kid'):
             raise Problem('identity')
-        with NET.get(AUTH+'/.well-known/jwks.json', allow_redirects=False, timeout=(12,20)) as r:
+        with NET.get(AUTH + '/.well-known/jwks.json', allow_redirects=False, timeout=(12, 20)) as r:
             check(r)
-            key = next(k for k in r.json()['keys'] if k['kid']==head['kid'] and k['kty']=='RSA')
-        claims = jwt.decode(raw, jwt.PyJWK.from_dict(key).key, algorithms=['RS256'],
-                            audience=client, issuer=AUTH, options={'require':['exp','sub','aud','iss','nonce']})
-        if not hmac.compare_digest(claims['nonce'],nonce) or not claims['sub']:
+            key = next(k for k in r.json()['keys'] if k['kid'] == head['kid'] and k['kty'] == 'RSA')
+        claims = jwt.decode(
+            raw,
+            jwt.PyJWK.from_dict(key).key,
+            algorithms=['RS256'],
+            audience=client,
+            issuer=AUTH,
+            options={'require': ['exp', 'sub', 'aud', 'iss', 'nonce']},
+        )
+        if not hmac.compare_digest(claims['nonce'], nonce) or not claims['sub']:
             raise Problem('identity')
         if previous and previous != claims['sub']:
             raise Problem('identity')
         return claims
-    except (KeyError, StopIteration, TypeError, ValueError, jwt.PyJWTError):
+    except (KeyError, StopIteration, TypeError, ValueError, Exception):
         raise Problem('identity') from None
 
 
-def update_tokens(state, tokens):
-    scope = tokens.get('scope', state.get('scope',''))
+def update_openai_tokens(vault, tokens):
+    state = vault['providers']['openai']
+    scope = tokens.get('scope', state.get('scope', ''))
     if SCOPE not in scope.split():
         raise Problem('plan')
-    if not tokens.get('access_token') or not tokens.get('refresh_token') or tokens.get('token_type','bearer').lower()!='bearer':
+    if not tokens.get('access_token') or not tokens.get('refresh_token') or tokens.get('token_type', 'bearer').lower() != 'bearer':
         raise Problem('login')
-    state.update(access_token=tokens['access_token'], refresh_token=tokens['refresh_token'],
-                 scope=scope, expires=time.time()+int(tokens['expires_in']))
+    state.update(
+        access_token=tokens['access_token'],
+        refresh_token=tokens['refresh_token'],
+        scope=scope,
+        expires=time.time() + int(tokens['expires_in']),
+    )
     if tokens.get('id_token'):
         state['id_token'] = tokens['id_token']
-    save(state)
+    save_vault(vault)
 
 
 def callback(query, state, client):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=20)
-    if len(params.get('state',[]))!=1 or not hmac.compare_digest(params['state'][0].encode(),state.encode()):
+    if len(params.get('state', [])) != 1 or not hmac.compare_digest(params['state'][0].encode(), state.encode()):
         return None
     if 'error' in params:
         return 'cancelled'
     issued = params.get('client_id', [client])
     code = params.get('code', [])
-    if len(issued)!=1 or not issued[0] or issued[0]==DYNAMIC or (client and issued[0]!=client):
+    if len(issued) != 1 or not issued[0] or issued[0] == DYNAMIC or (client and issued[0] != client):
         return 'identity'
-    if len(code)!=1 or not code[0]:
+    if len(code) != 1 or not code[0]:
         return 'identity'
-    return issued[0],code[0]
+    return issued[0], code[0]
 
 
 class LocalServer(HTTPServer):
@@ -185,7 +310,8 @@ class LocalServer(HTTPServer):
         pass
 
 
-def authorize(account):
+def authorize_openai(vault):
+    account = vault['providers']['openai']
     state, nonce, verifier = (secrets.token_urlsafe(48) for _ in range(3))
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
     client = account.get('client_id')
@@ -195,154 +321,366 @@ def authorize(account):
             self.request.settimeout(4)
             super().setup()
 
-        def log_message(self,*args):
+        def log_message(self, *args):
             pass
 
         def do_GET(self):
             uri = urlsplit(self.path)
-            if self.headers.get('Host')!=host or uri.path!='/auth/callback' or uri.netloc:
+            if self.headers.get('Host') != host or uri.path != '/auth/callback' or uri.netloc:
                 return self.send_error(404)
-            result = callback(uri.query,state,client)
+            result = callback(uri.query, state, client)
             if not result:
                 return self.send_error(400)
             self.server.result = result
-            msg = ('Запрос на вход получен.' if isinstance(result,tuple) else 'Вход не завершён.')
-            body = ('<!doctype html><meta charset="utf-8"><title>Поиск с GPT</title><h2>'+msg+
-                    '</h2><p>Закрой эту вкладку и вернись к боковой панели в поиске.</p>').encode()
+            ok = isinstance(result, tuple)
+            msg = 'Вход выполнен.' if ok else 'Вход не завершён.'
+            body = (
+                '<!doctype html><meta charset="utf-8"><title>Поиск с AI</title>'
+                '<style>body{background:#08080c;color:#f5f5fa;font-family:"Segoe UI",sans-serif;'
+                'display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}'
+                '.card{border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:28px 32px;'
+                'background:#111118;max-width:420px;text-align:center}'
+                'h2{margin:0 0 8px;color:' + ('#f052a5' if ok else '#ff7b7b') + '}'
+                'p{margin:0;color:#c3c3d4;line-height:1.5}</style>'
+                '<div class="card"><h2>' + msg + '</h2>'
+                '<p>Закрой эту вкладку и вернись к боковой панели в поиске.</p></div>'
+            ).encode('utf-8')
             self.send_response(200)
-            self.send_header('Content-Type','text/html; charset=utf-8')
-            self.send_header('Cache-Control','no-store')
-            self.send_header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'")
-            self.send_header('Referrer-Policy','no-referrer')
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header('Referrer-Policy', 'no-referrer')
             self.end_headers()
             self.wfile.write(body)
 
-    with LocalServer(('127.0.0.1',0),Handler) as server:
+    with LocalServer(('127.0.0.1', 0), Handler) as server:
         server.timeout = 1
         server.result = None
-        host = '127.0.0.1:'+str(server.server_port)
-        redirect = 'http://'+host+'/auth/callback'
-        args = dict(client_id=client or DYNAMIC, ext_agent_host_id=account['host'], response_type='code',
-                    redirect_uri=redirect, resource=API, state=state, nonce=nonce, code_challenge=challenge,
-                    code_challenge_method='S256',scope='openid profile email offline_access resource.invoke '+SCOPE)
+        host = '127.0.0.1:' + str(server.server_port)
+        redirect = 'http://' + host + '/auth/callback'
+        args = dict(
+            client_id=client or DYNAMIC,
+            ext_agent_host_id=account['host'],
+            response_type='code',
+            redirect_uri=redirect,
+            resource=API,
+            state=state,
+            nonce=nonce,
+            code_challenge=challenge,
+            code_challenge_method='S256',
+            scope='openid profile email offline_access resource.invoke ' + SCOPE,
+        )
         if not client:
-            args['agent_name_hint']='Поиск с GPT'
-        os.startfile(AUTH+'/api/accounts/authorize?'+urlencode(args))
-        deadline = time.monotonic()+300
-        while not server.result and time.monotonic()<deadline:
+            args['agent_name_hint'] = 'Поиск с AI'
+        os.startfile(AUTH + '/api/accounts/authorize?' + urlencode(args))
+        deadline = time.monotonic() + 300
+        while not server.result and time.monotonic() < deadline:
             server.handle_request()
-        if not isinstance(server.result,tuple):
+        if not isinstance(server.result, tuple):
             raise Problem(server.result or 'expired')
-        issued,code = server.result
-    tokens = exchange(grant_type='authorization_code',client_id=issued,code=code,
-                      code_verifier=verifier,redirect_uri=redirect)
-    claims = verify_id(tokens.get('id_token',''),issued,nonce,account.get('sub') if client else None)
-    account.update(client_id=issued, sub=claims['sub'], email=claims.get('email',''),
-                   connection=secrets.token_hex(16))
-    update_tokens(account,tokens)
+        issued, code = server.result
+    tokens = exchange(
+        grant_type='authorization_code',
+        client_id=issued,
+        code=code,
+        code_verifier=verifier,
+        redirect_uri=redirect,
+    )
+    claims = verify_id(tokens.get('id_token', ''), issued, nonce, account.get('sub') if client else None)
+    account.update(
+        client_id=issued,
+        sub=claims['sub'],
+        email=claims.get('email', ''),
+        connection=secrets.token_hex(16),
+    )
+    update_openai_tokens(vault, tokens)
 
 
-def signout(state):
-    confirmed = True
-    if state.get('refresh_token'):
-        confirmed = False
-        for attempt in range(2):
-            try:
-                with NET.post(AUTH+'/api/accounts/oauth/revoke',
-                              data=dict(client_id=state['client_id'],token_type_hint='refresh_token',
-                                        token=state['refresh_token']), timeout=(5,8), allow_redirects=False) as r:
-                    confirmed = r.status_code==200
-                    if r.status_code<500:
-                        break
-            except requests.RequestException:
-                pass
-            if attempt==0:
-                time.sleep(1)
-    if state:
-        save({k:state[k] for k in ('host','client_id','sub') if k in state})
-    emit('signedOut', confirmed=confirmed)
+def ensure_openai_token(vault):
+    account = vault['providers']['openai']
+    if not account.get('access_token'):
+        return None
+    if account.get('expires', 0) <= time.time() + 60:
+        replacement = exchange(
+            grant_type='refresh_token',
+            client_id=account['client_id'],
+            refresh_token=account['refresh_token'],
+        )
+        update_openai_tokens(vault, replacement)
+    return account
 
 
-def account_for(op, connection):
-    with locked():
-        account = load()
-        if op in ('ask','logout') and connection != account.get('connection'):
-            raise Problem('changed')
-        if op=='logout':
-            signout(account)
-            return
-        if op=='login':
-            if not account.get('host'):
-                account['host']='urn:uuid:'+str(uuid.uuid4())
-                save(account)
-            authorize(account)
-        if not account.get('access_token'):
-            if op=='ask':
-                raise Problem('login')
-            emit('signedOut',confirmed=True)
-            return
-        if account['expires']<=time.time()+60:
-            replacement = exchange(grant_type='refresh_token',client_id=account['client_id'],
-                                   refresh_token=account['refresh_token'])
-            update_tokens(account,replacement)
-        return account
+def fetch_gigachat_token(auth_key, scope, insecure_tls=False):
+    if scope not in GIGACHAT_SCOPES:
+        scope = GIGACHAT_SCOPES[0]
+    try:
+        with NET.post(
+            GIGACHAT_OAUTH,
+            headers={
+                'Authorization': 'Basic ' + auth_key,
+                'RqUID': str(uuid.uuid4()),
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json',
+            },
+            data={'scope': scope},
+            verify=not insecure_tls,
+            allow_redirects=False,
+            timeout=(12, 25),
+        ) as r:
+            if r.status_code == 401:
+                raise Problem('auth_key')
+            check(r)
+            data = r.json()
+    except requests.exceptions.SSLError:
+        raise Problem('tls') from None
+    token = data.get('access_token')
+    if not token:
+        raise Problem('auth_key')
+    return token, parse_gigachat_expiry(data)
 
 
-def levels(row):
-    # Prefer the exact account catalog. Older catalogs can lack effort metadata.
-    keys = ('supported_reasoning_levels','supported_reasoning_efforts','supportedReasoningEfforts',
-            'supportedReasoningLevels','reasoning_efforts','reasoning_levels')
+def ensure_gigachat_token(vault):
+    entry = vault['providers']['gigachat']
+    if not entry.get('auth_key'):
+        return None
+    if not entry.get('access_token') or entry.get('expires', 0) <= time.time() + 120:
+        token, exp = fetch_gigachat_token(
+            entry['auth_key'],
+            entry.get('scope', GIGACHAT_SCOPES[0]),
+            bool(entry.get('insecure_tls', False)),
+        )
+        entry['access_token'] = token
+        entry['expires'] = exp
+        save_vault(vault)
+    return entry
+
+
+def openai_levels(row):
+    keys = (
+        'supported_reasoning_levels',
+        'supported_reasoning_efforts',
+        'supportedReasoningEfforts',
+        'supportedReasoningLevels',
+        'reasoning_efforts',
+        'reasoning_levels',
+    )
     for key in keys:
         choices = row.get(key)
         if isinstance(choices, list):
-            values = [i.get('effort') or i.get('reasoningEffort') or i.get('value') or i.get('level')
-                      if isinstance(i,dict) else i for i in choices]
+            values = [
+                i.get('effort') or i.get('reasoningEffort') or i.get('value') or i.get('level')
+                if isinstance(i, dict) else i
+                for i in choices
+            ]
             return [e for e in EFFORTS if e in values]
-    slug = row['slug'].lower()
+    slug = str(row.get('slug', '')).lower()
     if row.get('supports_reasoning') is False or 'instant' in slug or '-chat' in slug:
         return []
-    if re.match(r'^gpt-6(?:\.1-terra|-luna)(?:-|$)',slug):
-        return ['none','low','medium','high','xhigh','max']
-    if re.match(r'^gpt-6(?:(?:\.3)?-astra|\.1-sol)(?:-|$)',slug):
-        return ['low','medium','high','xhigh','max']
-    if re.match(r'^gpt-(?:6|5\.[45])',slug) and '-pro' not in slug:
-        return ['low','medium','high','xhigh']
-    if re.match(r'^(gpt-5|o[34])',slug) and '-pro' not in slug:
-        return ['low','medium','high']
+    if re.match(r'^gpt-6(?:\.1-terra|-luna)(?:-|$)', slug):
+        return ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+    if re.match(r'^gpt-6(?:(?:\.3)?-astra|\.1-sol)(?:-|$)', slug):
+        return ['low', 'medium', 'high', 'xhigh', 'max']
+    if re.match(r'^gpt-(?:6|5\.[45])', slug) and '-pro' not in slug:
+        return ['low', 'medium', 'high', 'xhigh']
+    if re.match(r'^(gpt-5|o[34])', slug) and '-pro' not in slug:
+        return ['low', 'medium', 'high']
     return []
 
 
-def catalog(account):
-    with NET.get(API+'/models', headers=access(account), timeout=(12,25), allow_redirects=False) as r:
+def anthropic_levels(model_id):
+    slug = (model_id or '').lower()
+    if re.search(r'(opus-4-[789]|opus-5|sonnet-5|haiku-5|fable-5)', slug):
+        return ['low', 'medium', 'high', 'xhigh', 'max']
+    if re.search(r'(opus-4-[56]|sonnet-4-[56])', slug):
+        return ['low', 'medium', 'high']
+    return []
+
+
+def gigachat_levels(model_id):
+    slug = (model_id or '').lower()
+    if any(k in slug for k in ('reasoning', 'thinking', 'ultra', 'max', 'gigachat-3')):
+        return ['low', 'medium', 'high']
+    return []
+
+
+def catalog_openai(vault):
+    account = ensure_openai_token(vault)
+    if not account:
+        raise Problem('login')
+    with NET.get(API + '/models', headers=access(account), timeout=(12, 25), allow_redirects=False) as r:
         check(r)
-        rows = r.json().get('models',[])
+        rows = r.json().get('models', [])
     models = []
     for row in rows:
-        if row.get('visibility')!='list' or not row.get('slug'):
+        if row.get('visibility') != 'list' or not row.get('slug'):
             continue
-        models.append(dict(id=row['slug'],label=row.get('display_name') or row['slug'],levels=levels(row)))
+        models.append(dict(id=row['slug'], label=row.get('display_name') or row['slug'], levels=openai_levels(row)))
     if not models:
         raise Problem('empty')
-    emit('ready',models=models,connection=account['connection'],account=account.get('email',''))
+    account['models'] = models
+    save_vault(vault)
+    return models
+
+
+def catalog_anthropic(vault):
+    entry = vault['providers']['anthropic']
+    if not entry.get('api_key'):
+        raise Problem('auth_key')
+    with NET.get(ANTHROPIC_API + '/models?limit=100', headers=anthropic_headers(entry), timeout=(12, 25), allow_redirects=False) as r:
+        if r.status_code == 401:
+            raise Problem('auth_key')
+        check(r)
+        rows = r.json().get('data', [])
+    models = []
+    for row in rows:
+        mid = row.get('id')
+        if not mid:
+            continue
+        models.append(dict(id=mid, label=row.get('display_name') or mid, levels=anthropic_levels(mid)))
+    if not models:
+        raise Problem('empty')
+    entry['models'] = models
+    save_vault(vault)
+    return models
+
+
+def catalog_gigachat(vault):
+    entry = ensure_gigachat_token(vault)
+    if not entry:
+        raise Problem('auth_key')
+    try:
+        with NET.get(
+            GIGACHAT_API + '/models',
+            headers=access(entry),
+            verify=not bool(entry.get('insecure_tls', False)),
+            allow_redirects=False,
+            timeout=(12, 25),
+        ) as r:
+            if r.status_code == 401:
+                raise Problem('auth_key')
+            check(r)
+            rows = r.json().get('data', [])
+    except requests.exceptions.SSLError:
+        raise Problem('tls') from None
+    models = []
+    for row in rows:
+        mid = row.get('id')
+        if not mid:
+            continue
+        if row.get('type') == 'embedder' or 'embed' in mid.lower():
+            continue
+        models.append(dict(id=mid, label=mid, levels=gigachat_levels(mid)))
+    if not models:
+        raise Problem('empty')
+    entry['models'] = models
+    save_vault(vault)
+    return models
+
+
+def is_connected(vault, provider):
+    entry = vault['providers'].get(provider, {})
+    if provider == 'openai':
+        return bool(entry.get('access_token') and entry.get('connection'))
+    if provider == 'anthropic':
+        return bool(entry.get('api_key') and entry.get('connection'))
+    if provider == 'gigachat':
+        return bool(entry.get('auth_key') and entry.get('connection'))
+    return False
+
+
+def provider_summary(vault, provider):
+    entry = vault['providers'].get(provider, {})
+    connected = is_connected(vault, provider)
+    hint = ''
+    if provider == 'openai':
+        hint = entry.get('email', '') if connected else ''
+    elif provider == 'anthropic':
+        hint = entry.get('hint', '') if connected else ''
+    elif provider == 'gigachat':
+        hint = entry.get('scope', GIGACHAT_SCOPES[0]) if connected else ''
+    out = dict(
+        id=provider,
+        label=PROVIDER_LABELS[provider],
+        connected=connected,
+        hint=hint,
+        connection=entry.get('connection', '') if connected else '',
+        models=entry.get('models', []) if connected else [],
+    )
+    if provider == 'gigachat':
+        out['scope'] = entry.get('scope', GIGACHAT_SCOPES[0])
+        out['insecure_tls'] = bool(entry.get('insecure_tls', False))
+    return out
+
+
+def all_summaries(vault):
+    return {p: provider_summary(vault, p) for p in PROVIDERS}
+
+
+def refresh_catalog(vault, provider):
+    if provider == 'openai':
+        return catalog_openai(vault)
+    if provider == 'anthropic':
+        return catalog_anthropic(vault)
+    if provider == 'gigachat':
+        return catalog_gigachat(vault)
+    raise Problem('request')
+
+
+def normalize_provider(value):
+    p = str(value or 'openai').lower()
+    if p not in PROVIDERS:
+        raise Problem('request')
+    return p
+
+
+def clean_messages(msg):
+    model = msg.get('model')
+    effort = msg.get('effort', '')
+    history = msg.get('input')
+    system = msg.get('system', '')
+    if not isinstance(model, str) or not model or len(model) > 200 or effort not in ('', *EFFORTS):
+        raise Problem('model')
+    if not isinstance(history, list) or not history or len(history) % 2 == 0:
+        raise Problem('request')
+    if not isinstance(system, str):
+        raise Problem('request')
+    system = system.strip()[:MAX_SYSTEM_CHARS]
+    clean = []
+    for i, item in enumerate(history):
+        role = 'assistant' if i % 2 else 'user'
+        if not isinstance(item, dict) or item.get('role') != role or not isinstance(item.get('content'), str) or not item['content'].strip():
+            raise Problem('request')
+        clean.append(dict(role=role, content=item['content']))
+    return model, effort, clean, system
 
 
 def request_body(msg):
-    model = msg.get('model')
-    effort = msg.get('effort','')
-    history = msg.get('input')
-    if not isinstance(model,str) or not model or len(model)>200 or effort not in ('',*EFFORTS):
-        raise Problem('model')
-    if not isinstance(history,list) or not history or len(history)%2==0:
-        raise Problem('request')
-    clean = []
-    for i, item in enumerate(history):
-        role = 'assistant' if i%2 else 'user'
-        if item.get('role')!=role or not isinstance(item.get('content'),str) or not item['content'].strip():
-            raise Problem('request')
-        clean.append(dict(role=role,content=item['content']))
-    body = dict(model=model, input=clean, store=False,stream=True)
+    """Build OpenAI Responses API payload (kept public for backward-compat & tests)."""
+    model, effort, clean, system = clean_messages(msg)
+    body = dict(model=model, input=clean, store=False, stream=True)
+    if system:
+        body['instructions'] = system
     if effort:
         body['reasoning'] = dict(effort=effort)
+    return body
+
+
+def anthropic_request_body(msg):
+    model, effort, clean, system = clean_messages(msg)
+    body = dict(model=model, max_tokens=16384, messages=clean, stream=True)
+    if system:
+        body['system'] = system
+    if effort:
+        body['output_config'] = dict(effort=effort)
+    return body
+
+
+def gigachat_request_body(msg):
+    model, effort, clean, system = clean_messages(msg)
+    messages = ([dict(role='system', content=system)] if system else []) + clean
+    body = dict(model=model, messages=messages, stream=True)
+    if effort:
+        body['reasoning_effort'] = effort
     return body
 
 
@@ -354,64 +692,369 @@ def events(lines):
         elif not line and block:
             data = b'\n'.join(block)
             block.clear()
-            if data==b'[DONE]':
+            if data == b'[DONE]':
                 return
             yield json.loads(data)
-    if block and block!=[b'[DONE]']:
+    if block and block != [b'[DONE]']:
         yield json.loads(b'\n'.join(block))
 
 
-def stream(lines):
+def usage_dict(inp=None, out=None):
+    res = {}
+    if isinstance(inp, (int, float)) and inp >= 0:
+        res['input_tokens'] = int(inp)
+    if isinstance(out, (int, float)) and out >= 0:
+        res['output_tokens'] = int(out)
+    return res
+
+
+def elapsed_since(started):
+    return max(0, int((time.monotonic() - started) * 1000))
+
+
+def stream_openai(lines, started=None):
+    t0 = time.monotonic() if started is None else started
     written = 0
     for event in events(lines):
         kind = event.get('type')
         response = event.get('response') or {}
-        if kind in ('response.output_text.delta','response.refusal.delta'):
-            delta = event.get('delta','')
+        if kind in ('response.reasoning_summary_text.delta', 'response.reasoning_text.delta'):
+            delta = event.get('delta', '')
+            if delta:
+                emit('thinking', text=delta)
+        elif kind == 'response.reasoning_summary_part.added':
+            emit('thinking', text='')
+        elif kind in ('response.output_text.delta', 'response.refusal.delta'):
+            delta = event.get('delta', '')
             written += len(delta)
             if delta:
-                emit('delta',text=delta)
-        elif kind=='response.completed':
-            if response.get('status','completed')!='completed':
+                emit('delta', text=delta)
+        elif kind == 'response.completed':
+            if response.get('status', 'completed') != 'completed':
                 raise Problem('interrupted')
             if not written:
-                for item in response.get('output',[]):
-                    for part in item.get('content',[]):
-                        if part.get('type') in ('output_text','refusal'):
+                for item in response.get('output', []):
+                    for part in item.get('content', []):
+                        if part.get('type') in ('output_text', 'refusal'):
                             value = part.get('text') or part.get('refusal')
                             if value:
-                                emit('delta',text=value)
+                                emit('delta', text=value)
                                 written += len(value)
             if written:
-                return emit('done')
+                u = response.get('usage') or {}
+                return emit('done', usage=usage_dict(u.get('input_tokens'), u.get('output_tokens')), elapsed_ms=elapsed_since(t0))
             raise Problem('noText')
-        elif kind in ('response.failed','error'):
+        elif kind in ('response.failed', 'error'):
             raise Problem(error_code(response.get('error') or event.get('error') or event))
-        elif kind=='response.incomplete':
+        elif kind == 'response.incomplete':
             raise Problem('interrupted')
     raise Problem('interrupted')
 
 
+def stream_anthropic(lines, started=None):
+    t0 = time.monotonic() if started is None else started
+    written = 0
+    in_tok = None
+    out_tok = None
+    stopped = False
+    for event in events(lines):
+        kind = event.get('type')
+        if kind == 'message_start':
+            msg = event.get('message') or {}
+            u = msg.get('usage') or {}
+            if 'input_tokens' in u:
+                in_tok = u.get('input_tokens')
+        elif kind == 'content_block_start':
+            block = event.get('content_block') or {}
+            if block.get('type') == 'thinking':
+                emit('thinking', text='')
+        elif kind == 'content_block_delta':
+            delta = event.get('delta') or {}
+            dtype = delta.get('type')
+            if dtype == 'text_delta':
+                text = delta.get('text', '')
+                if text:
+                    written += len(text)
+                    emit('delta', text=text)
+            elif dtype == 'thinking_delta':
+                text = delta.get('thinking', '')
+                if text:
+                    emit('thinking', text=text)
+        elif kind == 'message_delta':
+            u = event.get('usage') or {}
+            if 'output_tokens' in u:
+                out_tok = u.get('output_tokens')
+        elif kind == 'message_stop':
+            stopped = True
+            break
+        elif kind == 'error':
+            raise Problem(error_code(event.get('error') or event))
+    if not stopped:
+        raise Problem('interrupted')
+    if not written:
+        raise Problem('noText')
+    return emit('done', usage=usage_dict(in_tok, out_tok), elapsed_ms=elapsed_since(t0))
+
+
+def stream_gigachat(lines, started=None):
+    t0 = time.monotonic() if started is None else started
+    written = 0
+    in_tok = None
+    out_tok = None
+    finished = False
+    for event in events(lines):
+        if event.get('error'):
+            raise Problem(error_code(event.get('error')))
+        choices = event.get('choices') or []
+        if choices:
+            choice = choices[0] or {}
+            delta = choice.get('delta') or {}
+            reasoning = delta.get('reasoning_content')
+            if reasoning:
+                emit('thinking', text=reasoning)
+            content = delta.get('content')
+            if content:
+                written += len(content)
+                emit('delta', text=content)
+            if choice.get('finish_reason'):
+                finished = True
+        u = event.get('usage') or {}
+        if 'prompt_tokens' in u:
+            in_tok = u.get('prompt_tokens')
+        if 'completion_tokens' in u:
+            out_tok = u.get('completion_tokens')
+    if not written:
+        raise Problem('noText' if finished else 'interrupted')
+    return emit('done', usage=usage_dict(in_tok, out_tok), elapsed_ms=elapsed_since(t0))
+
+
+def signout_provider(vault, provider, connection):
+    entry = vault['providers'][provider]
+    if connection and entry.get('connection') and connection != entry.get('connection'):
+        raise Problem('changed')
+    confirmed = True
+    if provider == 'openai':
+        if entry.get('refresh_token') and entry.get('client_id'):
+            confirmed = False
+            for attempt in range(2):
+                try:
+                    with NET.post(
+                        AUTH + '/api/accounts/oauth/revoke',
+                        data=dict(
+                            client_id=entry['client_id'],
+                            token_type_hint='refresh_token',
+                            token=entry['refresh_token'],
+                        ),
+                        timeout=(5, 8),
+                        allow_redirects=False,
+                    ) as r:
+                        confirmed = r.status_code == 200
+                        if r.status_code < 500:
+                            break
+                except requests.RequestException:
+                    pass
+                if attempt == 0:
+                    time.sleep(1)
+        vault['providers']['openai'] = {k: entry[k] for k in ('host', 'client_id', 'sub') if k in entry}
+    else:
+        vault['providers'][provider] = {}
+    save_vault(vault)
+    emit('signedOut', provider=provider, confirmed=confirmed, providers=all_summaries(vault))
+
+
+def emit_ready(vault, provider, models):
+    entry = vault['providers'][provider]
+    hint = entry.get('email', '') if provider == 'openai' else entry.get('hint', '')
+    emit(
+        'ready',
+        provider=provider,
+        models=models,
+        connection=entry.get('connection', ''),
+        account=hint,
+        providers=all_summaries(vault),
+    )
+
+
+def handle_status(msg):
+    requested = msg.get('provider')
+    target = normalize_provider(requested) if requested else None
+    with locked():
+        vault = load_vault()
+        active = target if (target and is_connected(vault, target)) else None
+        if not active:
+            for p in PROVIDERS:
+                if is_connected(vault, p):
+                    active = p
+                    break
+        if active:
+            try:
+                refresh_catalog(vault, active)
+            except Problem as ex:
+                summary = all_summaries(vault)
+                summary[active]['error'] = str(ex)
+                return emit('providers', providers=summary, active=active)
+        emit('providers', providers=all_summaries(vault), active=active or '')
+
+
+def handle_login():
+    with locked():
+        vault = load_vault()
+        account = vault['providers']['openai']
+        if not account.get('host'):
+            account['host'] = 'urn:uuid:' + str(uuid.uuid4())
+            save_vault(vault)
+        authorize_openai(vault)
+        models = catalog_openai(vault)
+        emit_ready(vault, 'openai', models)
+
+
+def handle_connect(msg):
+    provider = normalize_provider(msg.get('provider'))
+    if provider == 'openai':
+        return handle_login()
+    with locked():
+        vault = load_vault()
+        if provider == 'anthropic':
+            api_key = str(msg.get('api_key') or '').strip()
+            if not api_key or len(api_key) > 500 or re.search(r'\s', api_key):
+                raise Problem('auth_key')
+            candidate = {
+                'api_key': api_key,
+                'hint': mask_secret(api_key),
+                'connection': secrets.token_hex(16),
+                'models': [],
+            }
+            old = vault['providers']['anthropic']
+            vault['providers']['anthropic'] = candidate
+            try:
+                models = catalog_anthropic(vault)
+            except Exception:
+                vault['providers']['anthropic'] = old
+                raise
+            emit_ready(vault, 'anthropic', models)
+            return
+        if provider == 'gigachat':
+            auth_key = normalize_gigachat_key(msg.get('auth_key'))
+            scope = str(msg.get('scope') or GIGACHAT_SCOPES[0])
+            if scope not in GIGACHAT_SCOPES:
+                raise Problem('request')
+            insecure_tls = bool(msg.get('insecure_tls', False))
+            token, expires = fetch_gigachat_token(auth_key, scope, insecure_tls)
+            old = vault['providers']['gigachat']
+            vault['providers']['gigachat'] = {
+                'auth_key': auth_key,
+                'scope': scope,
+                'insecure_tls': insecure_tls,
+                'access_token': token,
+                'expires': expires,
+                'hint': scope,
+                'connection': secrets.token_hex(16),
+                'models': [],
+            }
+            try:
+                models = catalog_gigachat(vault)
+            except Exception:
+                vault['providers']['gigachat'] = old
+                raise
+            emit_ready(vault, 'gigachat', models)
+
+
+def handle_models(msg):
+    provider = normalize_provider(msg.get('provider'))
+    with locked():
+        vault = load_vault()
+        if not is_connected(vault, provider):
+            raise Problem('login' if provider == 'openai' else 'auth_key')
+        models = refresh_catalog(vault, provider)
+        emit_ready(vault, provider, models)
+
+
+def handle_logout(msg):
+    provider = normalize_provider(msg.get('provider'))
+    with locked():
+        vault = load_vault()
+        signout_provider(vault, provider, msg.get('connection'))
+
+
+def handle_ask(msg):
+    provider = normalize_provider(msg.get('provider'))
+    started = time.monotonic()
+    with locked():
+        vault = load_vault()
+        entry = vault['providers'][provider]
+        if not is_connected(vault, provider):
+            raise Problem('login' if provider == 'openai' else 'auth_key')
+        if msg.get('connection') and msg.get('connection') != entry.get('connection'):
+            raise Problem('changed')
+        if provider == 'openai':
+            entry = ensure_openai_token(vault)
+        elif provider == 'gigachat':
+            entry = ensure_gigachat_token(vault)
+        # Copy credentials out before releasing mutex so streaming never blocks other tabs.
+        creds = dict(entry)
+
+    if provider == 'openai':
+        headers = dict(access(creds), Accept='text/event-stream')
+        with NET.post(
+            API + '/responses',
+            json=request_body(msg),
+            headers=headers,
+            allow_redirects=False,
+            stream=True,
+            timeout=(15, 180),
+        ) as response:
+            check(response)
+            stream_openai(response.iter_lines(chunk_size=512), started)
+    elif provider == 'anthropic':
+        with NET.post(
+            ANTHROPIC_API + '/messages',
+            json=anthropic_request_body(msg),
+            headers=anthropic_headers(creds, stream=True),
+            allow_redirects=False,
+            stream=True,
+            timeout=(15, 180),
+        ) as response:
+            check(response)
+            stream_anthropic(response.iter_lines(chunk_size=512), started)
+    elif provider == 'gigachat':
+        headers = dict(access(creds), Accept='text/event-stream')
+        try:
+            with NET.post(
+                GIGACHAT_API + '/chat/completions',
+                json=gigachat_request_body(msg),
+                headers=headers,
+                verify=not bool(creds.get('insecure_tls', False)),
+                allow_redirects=False,
+                stream=True,
+                timeout=(15, 180),
+            ) as response:
+                check(response)
+                stream_gigachat(response.iter_lines(chunk_size=512), started)
+        except requests.exceptions.SSLError:
+            raise Problem('tls') from None
+
+
 def handle(msg):
     op = msg.get('op')
-    if op not in ('login','status','logout','ask'):
-        raise Problem('request')
-    account = account_for(op,msg.get('connection'))
-    if not account:
-        return
-    if op!='ask':
-        return catalog(account)
-    headers = dict(access(account), Accept='text/event-stream')
-    with NET.post(API+'/responses', json=request_body(msg), headers=headers, allow_redirects=False,
-                  stream=True,timeout=(15,180)) as response:
-        check(response)
-        stream(response.iter_lines(chunk_size=512))
+    if op == 'status':
+        return handle_status(msg)
+    if op == 'login':
+        return handle_login()
+    if op == 'connect':
+        return handle_connect(msg)
+    if op == 'models':
+        return handle_models(msg)
+    if op in ('logout', 'disconnect'):
+        return handle_logout(msg)
+    if op == 'ask':
+        return handle_ask(msg)
+    raise Problem('request')
 
 
 def read_exact(n):
     buf = bytearray()
-    while len(buf)<n:
-        chunk = sys.stdin.buffer.read(n-len(buf))
+    while len(buf) < n:
+        chunk = sys.stdin.buffer.read(n - len(buf))
         if not chunk:
             raise EOFError
         buf.extend(chunk)
@@ -427,24 +1070,27 @@ def stop_on_disconnect():
 
 
 def main():
-    msvcrt.setmode(sys.stdin.fileno(),os.O_BINARY)
-    msvcrt.setmode(sys.stdout.fileno(),os.O_BINARY)
+    if msvcrt is not None:
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
     try:
-        size = struct.unpack('<I',read_exact(4))[0]
-        if size>MAX_PAYLOAD:
+        size = struct.unpack('<I', read_exact(4))[0]
+        if size > MAX_PAYLOAD:
             raise Problem('size')
         msg = json.loads(read_exact(size))
-        threading.Thread(target=stop_on_disconnect,daemon=True).start()
+        threading.Thread(target=stop_on_disconnect, daemon=True).start()
         handle(msg)
     except Problem as ex:
-        emit('error',code=str(ex))
+        emit('error', code=str(ex))
+    except requests.exceptions.SSLError:
+        emit('error', code='tls')
     except requests.RequestException:
-        emit('error',code='network')
+        emit('error', code='network')
     except Exception:
-        emit('error',code='internal')
+        emit('error', code='internal')
 
 
-if __name__=='__main__':
+if __name__ == '__main__':
     try:
         main()
     finally:
