@@ -53,6 +53,15 @@ function searchIcon(name, size = 18) {
     return svg;
   }
 
+  if (name === 'gemini') {
+    const { ns, svg } = makeSvg(size, '0 0 24 24');
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', 'M12 2C12.9 7.6 16.4 11.1 22 12C16.4 12.9 12.9 16.4 12 22C11.1 16.4 7.6 12.9 2 12C7.6 11.1 11.1 7.6 12 2Z');
+    p.setAttribute('fill', 'currentColor');
+    svg.append(p);
+    return svg;
+  }
+
   if (name === 'anthropic') {
     const { ns, svg } = makeSvg(size, '0 0 24 24');
     svg.setAttribute('fill', 'none');
@@ -140,6 +149,7 @@ function searchIcon(name, size = 18) {
 
 function providerIcon(provider, size = 15) {
   if (provider === 'anthropic') return searchIcon('anthropic', size);
+  if (provider === 'gemini') return searchIcon('gemini', size);
   if (provider === 'gigachat') return searchIcon('gigachat', size);
   return searchIcon('openai', size);
 }

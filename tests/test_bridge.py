@@ -39,6 +39,7 @@ class VaultAndHelpersTests(unittest.TestCase):
         self.assertEqual(v['version'], 2)
         self.assertEqual(v['providers']['openai']['email'], 'u@example.com')
         self.assertEqual(v['providers']['anthropic'], {})
+        self.assertEqual(v['providers']['gemini'], {})
         self.assertEqual(v['providers']['gigachat'], {})
         # Idempotent
         self.assertEqual(bridge.normalize_vault(v), v)
@@ -79,6 +80,9 @@ class VaultAndHelpersTests(unittest.TestCase):
         self.assertEqual(bridge.gigachat_levels('GigaChat-2-Max'), ['low', 'medium', 'high'])
         self.assertEqual(bridge.gigachat_levels('GigaChat-3-Ultra'), ['low', 'medium', 'high'])
         self.assertEqual(bridge.gigachat_levels('GigaChat'), [])
+        self.assertEqual(bridge.gemini_levels('gemini-2.5-pro'), ['low', 'medium', 'high'])
+        self.assertEqual(bridge.gemini_levels('gemini-3.8-flash'), ['low', 'medium', 'high'])
+        self.assertEqual(bridge.gemini_levels('gemini-2.0-flash-lite'), [])
 
 
 class RequestBodyTests(unittest.TestCase):
@@ -107,6 +111,14 @@ class RequestBodyTests(unittest.TestCase):
         self.assertEqual(gc['messages'][0], {'role': 'system', 'content': 'Context from search'})
         self.assertEqual(gc['reasoning_effort'], 'high')
         self.assertEqual(len(gc['messages']), 4)
+
+        gm25 = bridge.gemini_request_body(dict(msg, model='gemini-2.5-pro', effort='high'))
+        self.assertEqual(gm25['systemInstruction'], {'parts': [{'text': 'Context from search'}]})
+        self.assertEqual(gm25['contents'][1]['role'], 'model')
+        self.assertEqual(gm25['generationConfig']['thinkingConfig']['thinkingBudget'], 24576)
+
+        gm3 = bridge.gemini_request_body(dict(msg, model='gemini-3.8-flash', effort='low'))
+        self.assertEqual(gm3['generationConfig']['thinkingConfig']['thinkingLevel'], 'low')
 
     def test_invalid_alternation_rejected(self):
         with self.assertRaises(bridge.Problem):
@@ -170,6 +182,19 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(out[2], ('delta', {'text': 'мир!'}))
         self.assertEqual(out[3][0], 'done')
         self.assertEqual(out[3][1]['usage'], {'input_tokens': 10, 'output_tokens': 5})
+
+    def test_stream_gemini_with_thinking_and_usage(self):
+        out = self.collect(bridge.stream_gemini, [
+            {'candidates': [{'content': {'parts': [{'thought': True, 'text': 'Checking facts'}]}}]},
+            {'candidates': [{'content': {'parts': [{'text': 'Hello '}]}}]},
+            {'candidates': [{'content': {'parts': [{'text': 'Gemini'}]}}],
+             'usageMetadata': {'promptTokenCount': 20, 'candidatesTokenCount': 10, 'thoughtsTokenCount': 5}},
+        ])
+        self.assertEqual(out[0], ('thinking', {'text': 'Checking facts'}))
+        self.assertEqual(out[1], ('delta', {'text': 'Hello '}))
+        self.assertEqual(out[2], ('delta', {'text': 'Gemini'}))
+        self.assertEqual(out[3][0], 'done')
+        self.assertEqual(out[3][1]['usage'], {'input_tokens': 20, 'output_tokens': 15})
 
 
 if __name__ == '__main__':

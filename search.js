@@ -224,7 +224,7 @@
     current.host.style.setProperty('--panel-w', w + 'px');
     current.host.classList.toggle('open', open);
     current.pageStyle.textContent = open
-      ? `@media(min-width:1040px){ html:root{width:calc(100% - ${w}px)!important;margin-left:0!important;margin-right:auto!important;transition:width .22s cubic-bezier(.05,.7,.1,1)} }`
+      ? `@media(min-width:1040px){ html:root{width:calc(100% - ${w}px)!important;margin-left:0!important;margin-right:auto!important} }`
       : '';
     button.setAttribute('aria-expanded', String(open));
     launcher.toggleAttribute('has-chat', true);
@@ -329,7 +329,8 @@
         background: ${isDark() ? '#25252b' : '#ffffff'} !important;
         box-shadow: -4px 0 24px rgba(0, 0, 0, 0.28) !important;
         transform: translateX(100%) !important;
-        transition: transform 0.28s cubic-bezier(0.05, 0.7, 0.1, 1) !important;
+        will-change: transform !important;
+        transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1) !important;
         pointer-events: none !important;
       }
       :host(.open) {

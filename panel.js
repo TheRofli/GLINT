@@ -3,8 +3,39 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 
 const HOST = 'local.search_gpt.panel';
-const PROVIDERS = ['openai', 'anthropic', 'gigachat'];
-const PROVIDER_LABELS = { openai: 'ChatGPT', anthropic: 'Claude', gigachat: 'GigaChat' };
+const PROVIDERS = ['openai', 'anthropic', 'gemini', 'gigachat'];
+const PROVIDER_META = {
+  openai: {
+    label: 'ChatGPT',
+    usageUrl: 'https://chatgpt.com/settings/usage',
+    usageLabel: 'Лимиты ↗',
+    connectHint: 'Вход через браузер (Sign in with ChatGPT OAuth). API-ключ не нужен.',
+  },
+  anthropic: {
+    label: 'Claude',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    usageUrl: 'https://console.anthropic.com/settings/billing',
+    usageLabel: 'Биллинг ↗',
+    placeholder: 'sk-ant-api03-...',
+    connectHint: 'Открой Anthropic Console в браузере, создай ключ и вставь ниже. Он шифруется через Windows DPAPI.',
+  },
+  gemini: {
+    label: 'Gemini',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    usageUrl: 'https://aistudio.google.com/apikey',
+    usageLabel: 'AI Studio ↗',
+    placeholder: 'AIza...',
+    connectHint: 'Открой Google AI Studio в браузере, скопируй API-ключ и вставь ниже. Он шифруется через Windows DPAPI.',
+  },
+  gigachat: {
+    label: 'GigaChat',
+    keyUrl: 'https://developers.sber.ru/studio/workspaces',
+    usageUrl: 'https://developers.sber.ru/studio/workspaces',
+    usageLabel: 'Кабинет ↗',
+    placeholder: 'Authorization Key (Base64)',
+    connectHint: 'Открой Сбер Studio в браузере, скопируй Authorization Key или client_id:client_secret.',
+  },
+};
 const EFFORT_LABELS = {
   none: 'None', minimal: 'Min', low: 'Low', medium: 'Med',
   high: 'High', xhigh: 'X-High', max: 'Max', '': 'Авто',
@@ -33,8 +64,13 @@ const topMenu = $('#topMenu');
 const plusBtn = $('#plusBtn');
 const plusMenu = $('#plusMenu');
 const modelPill = $('#modelPill');
+const modelPillLogo = $('#modelPillLogo');
 const modelPillLabel = $('#modelPillLabel');
 const modelPopover = $('#modelPopover');
+const mpProvidersPage = $('#mpProvidersPage');
+const mpConfigPage = $('#mpConfigPage');
+const mpConnectPage = $('#mpConnectPage');
+const mpProviderList = $('#mpProviderList');
 const modelEl = $('#model');
 const effortPillsEl = $('#effortPills');
 const attachBar = $('#attachBar');
@@ -49,9 +85,9 @@ let source = null;
 let wire = null;
 let busy = '';
 let initialized = false;
-let currentView = 'chat'; // 'chat' | 'history' | 'settings'
+let currentView = 'chat';
 let pending = '';
-let panelMode = 'page'; // 'search' | 'page'
+let panelMode = 'page';
 let searchTerm = '';
 let searchEngine = 'yandex';
 let pageResults = [];
@@ -63,11 +99,14 @@ let systemDark = true;
 let themeMode = 'dark';
 let isWide = false;
 let activeProvider = 'openai';
+let configProvider = 'openai';
+let connectTargetProvider = 'anthropic';
 let modelsByProvider = {};
 let effortByModel = {};
 let providersState = {
   openai: { connected: false, hint: '', connection: '', models: [] },
   anthropic: { connected: false, hint: '', connection: '', models: [] },
+  gemini: { connected: false, hint: '', connection: '', models: [] },
   gigachat: { connected: false, hint: '', connection: '', models: [], scope: 'GIGACHAT_API_PERS', insecure_tls: false },
 };
 let history = [];
@@ -81,6 +120,7 @@ let lastUserPrompt = '';
 let tickTimer = 0;
 let recognition = null;
 let recording = false;
+let sendIconMode = '';
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -89,7 +129,7 @@ function el(tag, cls, text) {
   return n;
 }
 
-// Hydrate minimal icons
+// Immediately hydrate ALL static icons (fixes blank Send button!)
 $('#backBtn').append(searchIcon('back', 18));
 $('#menuBtn').append(searchIcon('dots', 18));
 $('#closeBtn').append(searchIcon('close', 17));
@@ -97,8 +137,22 @@ $('#detachBtn').append(searchIcon('close', 14));
 $('#plusBtn').append(searchIcon('plus', 19));
 $('#voiceBtn').append(searchIcon('mic', 17));
 $('#scrollDownBtn').append(searchIcon('down', 16));
+$('#mpOpenSettings').append(searchIcon('sliders', 15));
+$('#mpConfigBack').append(searchIcon('back', 16));
+$('#mpConnectBack').append(searchIcon('back', 16));
+$('#refreshModelsBtn').append(searchIcon('refresh', 15));
 $$('.miIcon[data-icon]').forEach(node => node.append(searchIcon(node.dataset.icon, 16)));
-$$('.providerCard').forEach(card => card.querySelector('.cardIcon').append(providerIcon(card.dataset.card, 16)));
+$$('.providerCard').forEach(card => card.querySelector('.cardIcon').append(providerIcon(card.dataset.card, 17)));
+
+function setSendIcon(mode) {
+  if (sendIconMode === mode) return;
+  sendIconMode = mode;
+  const generating = mode === 'stop';
+  sendBtn.title = generating ? 'Остановить' : 'Отправить';
+  sendBtn.setAttribute('aria-label', sendBtn.title);
+  sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'chevronRight', generating ? 13 : 19));
+}
+setSendIcon('send');
 
 function siteIconName() {
   if (panelMode === 'search') return 'search';
@@ -112,12 +166,11 @@ function buildPageSuggestions() {
   if (panelMode === 'search') {
     return [
       ['Что тут главное?', `Коротко ответь на поисковый запрос «${searchTerm}», опираясь на выдачу.`],
-      ['Перескажи кратко эту выдачу', `Сделай краткое резюме по результатам поиска «${searchTerm}».`],
+      ['Перескажи кратко выдачу', `Сделай краткое резюме по результатам поиска «${searchTerm}».`],
     ];
   }
   const d = (pageContext?.domain || '').toLowerCase();
-  const sel = pageContext?.selection || '';
-  if (sel) {
+  if (pageContext?.selection) {
     return [
       ['Объясни выделенное', 'Объясни выделенный фрагмент простыми словами.'],
       ['Переведи на русский', 'Переведи выделенный текст на русский язык и кратко поясни.'],
@@ -127,7 +180,7 @@ function buildPageSuggestions() {
     return [
       ['Что делает этот репозиторий?', 'Кратко объясни назначение этого репозитория и его основные возможности.'],
       ['Как это запустить?', 'Опиши по шагам, как установить и запустить проект с этой страницы.'],
-      ['Плюсы и слабые места', 'Оцени плюсы, возможные ограничения и архитектуру по содержимому страницы.'],
+      ['Плюсы и слабые места', 'Оцени плюсы и ограничения проекта по содержимому страницы.'],
     ];
   }
   if (d.includes('fab.com')) {
@@ -139,12 +192,12 @@ function buildPageSuggestions() {
   if (d.includes('youtube.com') || d.includes('youtu.be')) {
     return [
       ['О чём это видео?', 'По заголовку и описанию со страницы кратко расскажи, о чём это видео.'],
-      ['Главные выводы', 'Выдели ключевые темы и возможные выводы из информации на странице.'],
+      ['Главные выводы', 'Выдели ключевые темы из информации на странице.'],
     ];
   }
   return [
     ['Что тут главное?', 'Выдели 3–5 главных тезисов с этой страницы.'],
-    ['Перескажи кратко эту страницу', 'Перескажи кратко содержимое открытой страницы.'],
+    ['Перескажи кратко страницу', 'Перескажи кратко содержимое открытой страницы.'],
   ];
 }
 
@@ -153,9 +206,7 @@ function renderGreetingAndSuggestions() {
   let name = '';
   if (email && email.includes('@')) {
     const raw = email.split('@')[0].split(/[._-]/)[0];
-    if (raw && raw.length >= 2 && raw.length <= 18) {
-      name = raw[0].toUpperCase() + raw.slice(1);
-    }
+    if (raw && raw.length >= 2 && raw.length <= 18) name = raw[0].toUpperCase() + raw.slice(1);
   }
   greetingEl.textContent = '';
   greetingEl.append(
@@ -171,7 +222,7 @@ function renderGreetingAndSuggestions() {
     btn.addEventListener('click', e => {
       if (!e.isTrusted) return;
       if (!anyConnected()) {
-        setView('settings');
+        openModelPopover('providers');
         return;
       }
       attached = true;
@@ -191,14 +242,10 @@ function updateAttachUi() {
   const show = attached && (hasSearch || hasPage);
   attachBar.hidden = !show;
   if (show) {
-    attachIconEl.replaceChildren(searchIcon(siteIconName(), 16));
-    if (hasSearch) {
-      attachTitleEl.textContent = searchTerm;
-    } else if (pageContext.selection) {
-      attachTitleEl.textContent = `Выделение · ${pageContext.domain || pageContext.title}`;
-    } else {
-      attachTitleEl.textContent = pageContext.title || pageContext.domain;
-    }
+    attachIconEl.replaceChildren(searchIcon(siteIconName(), 18));
+    if (hasSearch) attachTitleEl.textContent = searchTerm;
+    else if (pageContext.selection) attachTitleEl.textContent = `Выделение · ${pageContext.domain || pageContext.title}`;
+    else attachTitleEl.textContent = pageContext.title || pageContext.domain;
   }
   $('#plusAttachLabel').textContent = show ? 'Обновить контекст страницы' : 'Прикрепить страницу';
 }
@@ -229,6 +276,20 @@ function closePopovers() {
   menuBtn.setAttribute('aria-expanded', 'false');
   plusBtn.setAttribute('aria-expanded', 'false');
   modelPill.setAttribute('aria-expanded', 'false');
+}
+
+function setPopoverPage(page) {
+  mpProvidersPage.hidden = page !== 'providers';
+  mpConfigPage.hidden = page !== 'config';
+  mpConnectPage.hidden = page !== 'connect';
+  if (page === 'providers') renderProviderPopoverList();
+}
+
+function openModelPopover(page = 'providers') {
+  closePopovers();
+  modelPopover.hidden = false;
+  modelPill.setAttribute('aria-expanded', 'true');
+  setPopoverPage(page);
 }
 
 function setView(view) {
@@ -267,66 +328,188 @@ function anyConnected() {
   return PROVIDERS.some(p => providersState[p]?.connected);
 }
 
-function getSelectedEffort() {
-  const st = getCurrentProviderState();
-  const selected = (st.models || [])[modelEl.selectedIndex];
-  const key = activeProvider + ':' + (selected ? selected.id : '');
-  const values = (selected && selected.levels) || [];
-  const saved = effortByModel[key];
-  if (saved !== undefined && (saved === '' || values.includes(saved))) return saved;
-  return values.includes('low') ? 'low' : (values.includes('medium') ? 'medium' : '');
+function getModelAndEffortFor(provider) {
+  const st = providersState[provider] || {};
+  const list = st.models || [];
+  if (!st.connected || !list.length) return { model: null, effort: '' };
+  const savedModel = modelsByProvider[provider];
+  const m = list.find(x => x.id === savedModel) || list.find(x => (x.levels || []).includes('low')) || list[0];
+  const values = m.levels || [];
+  const key = provider + ':' + m.id;
+  const savedEff = effortByModel[key];
+  const effort = (savedEff !== undefined && (savedEff === '' || values.includes(savedEff)))
+    ? savedEff
+    : (values.includes('low') ? 'low' : (values.includes('medium') ? 'medium' : ''));
+  return { model: m, effort };
+}
+
+function shortModelLabel(provider, model) {
+  if (!model) return PROVIDER_META[provider]?.label || provider;
+  return (model.label || model.id)
+    .replace(/^Claude\s+/i, '')
+    .replace(/^Gemini\s+/i, '')
+    .replace(/^GigaChat-/i, 'Giga ')
+    .slice(0, 16);
 }
 
 function updateModelPill() {
   const st = getCurrentProviderState();
   if (!st.connected || !(st.models && st.models.length)) {
-    modelPillLabel.textContent = anyConnected() ? 'Выбрать' : 'Подключить';
+    modelPillLogo.hidden = true;
+    modelPillLabel.textContent = anyConnected() ? 'Модель' : 'Модели';
     return;
   }
-  const m = st.models[modelEl.selectedIndex] || st.models[0];
-  const shortName = (m.label || m.id).replace(/^Claude\s+/i, '').replace(/^GigaChat-/i, 'Giga ').slice(0, 18);
-  const eff = getSelectedEffort();
-  modelPillLabel.textContent = eff ? `${shortName} · ${EFFORT_LABELS[eff] || eff}` : shortName;
+  const { model, effort } = getModelAndEffortFor(activeProvider);
+  modelPillLogo.hidden = false;
+  modelPillLogo.replaceChildren(providerIcon(activeProvider, 14));
+  const name = shortModelLabel(activeProvider, model);
+  modelPillLabel.textContent = effort ? `${name} · ${EFFORT_LABELS[effort] || effort}` : name;
 }
 
-function renderEffortPills() {
-  const st = getCurrentProviderState();
-  const selected = (st.models || [])[modelEl.selectedIndex];
+function renderProviderPopoverList() {
+  mpProviderList.replaceChildren();
+  for (const p of PROVIDERS) {
+    const meta = PROVIDER_META[p];
+    const st = providersState[p] || {};
+    const isActive = p === activeProvider && !!st.connected;
+    const row = el('div', 'mpProviderRow' + (isActive ? ' active' : ''));
+
+    const mainBtn = el('button', 'mpRowMain m3-layer');
+    mainBtn.type = 'button';
+    const badge = el('span', 'mpLogoBadge');
+    badge.dataset.p = p;
+    badge.append(providerIcon(p, 19));
+
+    const textWrap = el('span', 'mpRowText');
+    textWrap.append(el('span', 'mpRowTitle', meta.label));
+    let sub = 'Подключить через браузер';
+    if (st.connected) {
+      const { model, effort } = getModelAndEffortFor(p);
+      sub = model ? `${shortModelLabel(p, model)}${effort ? ' · ' + (EFFORT_LABELS[effort] || effort) : ''}` : 'Подключён';
+    }
+    textWrap.append(el('span', 'mpRowSub', sub));
+    mainBtn.append(badge, textWrap);
+
+    if (isActive) {
+      const chk = el('span', 'mpRowCheck');
+      chk.append(searchIcon('tick', 16));
+      mainBtn.append(chk);
+    }
+
+    mainBtn.addEventListener('click', async e => {
+      if (!e.isTrusted) return;
+      if (st.connected) {
+        await switchProvider(p);
+        closePopovers();
+      } else {
+        openConnectSheet(p);
+      }
+    });
+
+    row.append(mainBtn);
+
+    if (st.connected) {
+      const cfgBtn = el('button', 'mpRowAction m3-layer');
+      cfgBtn.type = 'button';
+      cfgBtn.title = `Настроить ${meta.label}`;
+      cfgBtn.append(searchIcon('chevronRight', 16));
+      cfgBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        if (!e.isTrusted) return;
+        openConfigSheet(p);
+      });
+      row.append(cfgBtn);
+    } else {
+      row.append(el('span', 'mpConnectBadge', 'Вход'));
+    }
+
+    mpProviderList.append(row);
+  }
+}
+
+function openConfigSheet(provider) {
+  configProvider = provider;
+  const meta = PROVIDER_META[provider];
+  const st = providersState[provider] || {};
+  $('#mpConfigLogo').replaceChildren(providerIcon(provider, 16));
+  $('#mpConfigTitle').textContent = meta.label;
+  $('#mpUsageLink').href = meta.usageUrl;
+  $('#mpUsageLink').textContent = meta.usageLabel;
+
+  const list = st.models || [];
+  if (list.length) {
+    modelEl.replaceChildren(...list.map(m => new Option(m.label || m.id, m.id)));
+    const { model } = getModelAndEffortFor(provider);
+    if (model) modelEl.value = model.id;
+    modelEl.disabled = !!busy;
+  } else {
+    modelEl.replaceChildren(new Option('Нет моделей', ''));
+    modelEl.disabled = true;
+  }
+  renderEffortPillsFor(provider);
+  setPopoverPage('config');
+}
+
+function renderEffortPillsFor(provider) {
+  const st = providersState[provider] || {};
+  const list = st.models || [];
+  const selected = list[modelEl.selectedIndex] || list[0];
   const values = (selected && selected.levels) || [];
-  const cur = getSelectedEffort();
+  const { effort: cur } = getModelAndEffortFor(provider);
   effortPillsEl.replaceChildren();
   for (const val of ['', ...values]) {
     const btn = el('button', 'effortPill m3-layer' + (val === cur ? ' active' : ''), EFFORT_LABELS[val] || val);
     btn.type = 'button';
     btn.addEventListener('click', e => {
       if (!e.isTrusted) return;
-      const key = activeProvider + ':' + (selected ? selected.id : '');
+      if (!selected) return;
+      const key = provider + ':' + selected.id;
       effortByModel[key] = val;
       chrome.storage.local.set({ effortByModel }).catch(() => {});
-      renderEffortPills();
+      renderEffortPillsFor(provider);
       updateModelPill();
+      renderProviderPopoverList();
     });
     effortPillsEl.append(btn);
   }
 }
 
-function updateProviderUi() {
-  $$('.mpTab').forEach(tab => {
-    const p = tab.dataset.provider;
-    const st = providersState[p] || {};
-    tab.classList.toggle('connected', !!st.connected);
-    tab.setAttribute('aria-selected', String(p === activeProvider));
-  });
+function openConnectSheet(provider) {
+  connectTargetProvider = provider;
+  const meta = PROVIDER_META[provider];
+  $('#mpConnectLogo').replaceChildren(providerIcon(provider, 16));
+  $('#mpConnectTitle').textContent = meta.label;
+  $('#mpConnectHint').textContent = meta.connectHint;
 
+  const isOauth = provider === 'openai';
+  const isGiga = provider === 'gigachat';
+  $('#mpOpenaiOauthBtn').hidden = !isOauth;
+  $('#mpBrowserLink').hidden = isOauth;
+  $('#mpConnectFields').hidden = isOauth;
+  $('#mpGigaScope').hidden = !isGiga;
+  $('#mpGigaTlsRow').hidden = !isGiga;
+
+  if (!isOauth) {
+    $('#mpBrowserLink').href = meta.keyUrl;
+    $('#mpBrowserLink').textContent = `Открыть ${meta.label} в браузере ↗`;
+    $('#mpKeyInput').placeholder = meta.placeholder;
+    $('#mpKeyInput').value = '';
+  }
+  setPopoverPage('connect');
+}
+
+function updateProviderUi() {
   for (const p of PROVIDERS) {
     const st = providersState[p] || {};
     const pill = $(`#state-${p}`);
-    pill.textContent = st.connected ? 'Подключён' : 'Не подключён';
-    pill.classList.toggle('ok', !!st.connected);
+    if (pill) {
+      pill.textContent = st.connected ? 'Подключён' : 'Не подключён';
+      pill.classList.toggle('ok', !!st.connected);
+    }
     if (p === 'openai') {
       $('#hint-openai').textContent = st.connected
         ? (st.hint ? `Аккаунт: ${st.hint}. Используется подписка.` : 'Подписка ChatGPT подключена.')
-        : 'Sign in with ChatGPT (OAuth). Используется твой тариф, ключ не нужен.';
+        : PROVIDER_META.openai.connectHint;
       $('#btn-openai-login').hidden = !!st.connected;
       $('#btn-openai-logout').hidden = !st.connected;
       $('#link-openai-usage').hidden = !st.connected;
@@ -336,6 +519,12 @@ function updateProviderUi() {
         : 'Anthropic API. Ключ шифруется локально через Windows DPAPI.';
       $('#form-anthropic').hidden = !!st.connected;
       $('#connected-anthropic').hidden = !st.connected;
+    } else if (p === 'gemini') {
+      $('#hint-gemini').textContent = st.connected
+        ? `Ключ: ${st.hint || 'активен'}. Зашифрован в Windows DPAPI.`
+        : 'Google AI Studio API. Поддерживает thinking и живой стрим.';
+      $('#form-gemini').hidden = !!st.connected;
+      $('#connected-gemini').hidden = !st.connected;
     } else if (p === 'gigachat') {
       $('#hint-gigachat').textContent = st.connected
         ? `Scope: ${st.scope || st.hint || 'GIGACHAT_API_PERS'}. Токен обновляется сам.`
@@ -346,28 +535,9 @@ function updateProviderUi() {
       $('#input-gigachat-insecure').checked = !!st.insecure_tls;
     }
   }
-  renderGreetingAndSuggestions();
-}
-
-function fillModelsAndEffort() {
-  const st = getCurrentProviderState();
-  const list = st.models || [];
-  if (!st.connected || !list.length) {
-    modelEl.replaceChildren(new Option('Не подключён', ''));
-    modelEl.disabled = true;
-    effortPillsEl.replaceChildren();
-    updateModelPill();
-    syncControls();
-    return;
-  }
-  modelEl.replaceChildren(...list.map(m => new Option(m.label || m.id, m.id)));
-  const saved = modelsByProvider[activeProvider];
-  const chosen = list.find(m => m.id === saved) || list.find(m => (m.levels || []).includes('low')) || list[0];
-  modelEl.value = chosen.id;
-  modelEl.disabled = !!busy;
-  renderEffortPills();
   updateModelPill();
-  syncControls();
+  if (!modelPopover.hidden && !mpProvidersPage.hidden) renderProviderPopoverList();
+  renderGreetingAndSuggestions();
 }
 
 function setStatus(text = '') {
@@ -389,15 +559,8 @@ function syncControls() {
   const generating = busy === 'ask';
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
   sendBtn.disabled = !generating && !(canSend && inputEl.value.trim());
-
-  const title = generating ? 'Остановить' : 'Отправить';
-  if (sendBtn.title !== title) {
-    sendBtn.title = title;
-    sendBtn.setAttribute('aria-label', title);
-    sendBtn.replaceChildren(searchIcon(generating ? 'stop' : 'chevronRight', generating ? 13 : 19));
-  }
-  modelEl.disabled = !!busy || !st.connected || !(st.models && st.models.length);
-  $('#refreshModelsBtn').disabled = !!busy || !st.connected;
+  setSendIcon(generating ? 'stop' : 'send');
+  $('#refreshModelsBtn').disabled = !!busy || !providersState[configProvider]?.connected;
   if (lastRetryBtn) lastRetryBtn.disabled = !canSend;
   $$('.quickChip').forEach(b => { b.disabled = !canSend; });
 }
@@ -455,11 +618,12 @@ function saveCurrentChat() {
   if (!history.length) return;
   if (!currentChatId) currentChatId = crypto.randomUUID();
   const title = (history[0].content || 'Чат').replace(/\s+/g, ' ').trim().slice(0, 64);
+  const { model } = getModelAndEffortFor(activeProvider);
   const entry = {
     id: currentChatId,
     title,
     provider: activeProvider,
-    modelLabel: modelEl.options[modelEl.selectedIndex]?.textContent || '',
+    modelLabel: model?.label || PROVIDER_META[activeProvider]?.label || '',
     updatedAt: Date.now(),
     history: history.slice(-20),
   };
@@ -477,7 +641,7 @@ function renderHistoryList() {
     const meta = el('div', 'historyMeta');
     meta.append(el('div', 'historyTitle', chat.title));
     const dt = new Date(chat.updatedAt || Date.now());
-    const when = dt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' + (chat.modelLabel || PROVIDER_LABELS[chat.provider] || 'AI');
+    const when = dt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' + (chat.modelLabel || PROVIDER_META[chat.provider]?.label || 'AI');
     meta.append(el('div', 'historySub', when));
     const del = el('button', 'iconBtn m3-layer');
     del.type = 'button';
@@ -529,9 +693,7 @@ function scheduleMarkdownRender() {
   });
 }
 
-function stopElapsedTick() {
-  if (tickTimer) { clearInterval(tickTimer); tickTimer = 0; }
-}
+function stopElapsedTick() { if (tickTimer) { clearInterval(tickTimer); tickTimer = 0; } }
 
 function formatTelemetry(usage, elapsedMs) {
   const parts = [];
@@ -609,17 +771,16 @@ function finishDraft(complete, usage, elapsedMs) {
 
 function ask() {
   const st = getCurrentProviderState();
-  if (!pending || !st.connected || !modelEl.value || busy) return;
+  const { model, effort } = getModelAndEffortFor(activeProvider);
+  if (!pending || !st.connected || !model || busy) return;
   homeHero.hidden = true;
   if (lastRetryBtn) { lastRetryBtn.remove(); lastRetryBtn = null; }
   lastChips?.remove();
   lastChips = null;
 
-  const modelLabel = modelEl.options[modelEl.selectedIndex]?.textContent || modelEl.value;
   const meta = el('div', 'meta');
-  meta.append(providerIcon(activeProvider, 13), el('span', 'modelName', modelLabel));
-  const eff = getSelectedEffort();
-  if (eff) meta.append(el('span', '', '· ' + (EFFORT_LABELS[eff] || eff)));
+  meta.append(providerIcon(activeProvider, 13), el('span', 'modelName', model.label || model.id));
+  if (effort) meta.append(el('span', '', '· ' + (EFFORT_LABELS[effort] || effort)));
   const teleEl = el('span', 'telemetry', '0.0s');
   meta.append(teleEl);
 
@@ -643,8 +804,8 @@ function ask() {
   const packet = {
     provider: activeProvider,
     connection: st.connection,
-    model: modelEl.value,
-    effort: eff,
+    model: model.id,
+    effort,
     input: [...history, { role: 'user', content: pending }],
   };
   const sys = buildSystemPrompt();
@@ -654,7 +815,7 @@ function ask() {
 
 function submit() {
   if (busy === 'ask') return stop();
-  if (!anyConnected()) { setView('settings'); return; }
+  if (!anyConnected()) { openModelPopover('providers'); return; }
   const st = getCurrentProviderState();
   if (!st.connected || busy || pending || !inputEl.value.trim()) return;
   closePopovers();
@@ -754,14 +915,17 @@ async function onProvidersReady(msg, op) {
   }
 
   updateProviderUi();
-  fillModelsAndEffort();
 
   if (op === 'connect') {
     if (msg.provider === 'anthropic') $('#input-anthropic-key').value = '';
+    if (msg.provider === 'gemini') $('#input-gemini-key').value = '';
     if (msg.provider === 'gigachat') $('#input-gigachat-key').value = '';
+    $('#mpKeyInput').value = '';
+    closePopovers();
     setView('chat');
   }
   if (op === 'login' && currentView === 'settings') setView('chat');
+  if (op === 'models' && !modelPopover.hidden && !mpConfigPage.hidden) openConfigSheet(configProvider);
 
   if (!anyConnected()) {
     renderGreetingAndSuggestions();
@@ -773,9 +937,7 @@ async function onProvidersReady(msg, op) {
   const st = getCurrentProviderState();
   if (st.error) { fail(st.error); return; }
 
-  if (op === 'status' && panelMode === 'search' && pending && !history.length && autoSend) {
-    ask();
-  }
+  if (op === 'status' && panelMode === 'search' && pending && !history.length && autoSend) ask();
   renderGreetingAndSuggestions();
   syncControls();
   if (currentView === 'chat') inputEl.focus({ preventScroll: true });
@@ -839,7 +1001,7 @@ function run(op, data = {}) {
           if (next) activeProvider = next;
         }
         updateProviderUi();
-        fillModelsAndEffort();
+        closePopovers();
         syncControls();
         return;
       }
@@ -864,10 +1026,10 @@ function resizeInput() {
 
 function hidePanel() {
   if (recording) stopVoice();
+  closePopovers();
   try { source?.postMessage({ type: 'hide' }); } catch {}
 }
 
-// Voice dictation (Web Speech API)
 function stopVoice() {
   recording = false;
   voiceBtn.classList.remove('recording');
@@ -905,16 +1067,16 @@ function toggleVoice() {
 async function switchProvider(target) {
   if (busy) return;
   if (!providersState[target]?.connected) {
-    setView('settings');
+    openConnectSheet(target);
     return;
   }
   activeProvider = target;
   await chrome.storage.local.set({ activeProvider }).catch(() => {});
   updateProviderUi();
-  fillModelsAndEffort();
   if (!(providersState[target].models && providersState[target].models.length)) {
     run('models', { provider: target });
   }
+  syncControls();
 }
 
 async function loadPrefs() {
@@ -957,6 +1119,7 @@ async function init(msg) {
   }
   updateAttachUi();
   renderGreetingAndSuggestions();
+  updateModelPill();
   run('status', { provider: activeProvider });
 }
 
@@ -1005,7 +1168,6 @@ menuBtn.addEventListener('click', e => {
   topMenu.hidden = !open;
   menuBtn.setAttribute('aria-expanded', String(open));
 });
-
 $('#menuNewChat').addEventListener('click', newChat);
 $('#menuHistory').addEventListener('click', () => setView('history'));
 $('#menuSettings').addEventListener('click', () => setView('settings'));
@@ -1019,14 +1181,16 @@ $('#menuWidth').addEventListener('click', () => {
   closePopovers();
   try { source?.postMessage({ type: 'toggleWidth' }); } catch {}
 });
-
 $('#clearHistoryBtn').addEventListener('click', () => {
   recentChats = [];
   chrome.storage.local.set({ recentChats: [] }).catch(() => {});
   renderHistoryList();
 });
 
-connectHintBtn.addEventListener('click', () => setView('settings'));
+connectHintBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  openModelPopover('providers');
+});
 
 plusBtn.addEventListener('click', e => {
   e.stopPropagation();
@@ -1043,31 +1207,45 @@ $('#plusAttach').addEventListener('click', () => {
 });
 $('#plusNewChat').addEventListener('click', newChat);
 $('#plusSettings').addEventListener('click', () => setView('settings'));
-
-$('#detachBtn').addEventListener('click', () => {
-  attached = false;
-  updateAttachUi();
-});
+$('#detachBtn').addEventListener('click', () => { attached = false; updateAttachUi(); });
 
 modelPill.addEventListener('click', e => {
   e.stopPropagation();
-  if (!anyConnected()) { setView('settings'); return; }
-  const open = modelPopover.hidden;
-  closePopovers();
-  modelPopover.hidden = !open;
-  modelPill.setAttribute('aria-expanded', String(open));
+  if (!modelPopover.hidden) return closePopovers();
+  openModelPopover('providers');
 });
-
-$$('.mpTab').forEach(tab => tab.addEventListener('click', () => switchProvider(tab.dataset.provider)));
-modelEl.addEventListener('change', () => {
-  modelsByProvider[activeProvider] = modelEl.value;
-  chrome.storage.local.set({ modelsByProvider }).catch(() => {});
-  renderEffortPills();
-  updateModelPill();
-});
-$('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: activeProvider }));
 $('#mpOpenSettings').addEventListener('click', () => setView('settings'));
+$('#mpConfigBack').addEventListener('click', () => setPopoverPage('providers'));
+$('#mpConnectBack').addEventListener('click', () => setPopoverPage('providers'));
 
+modelEl.addEventListener('change', () => {
+  modelsByProvider[configProvider] = modelEl.value;
+  chrome.storage.local.set({ modelsByProvider }).catch(() => {});
+  renderEffortPillsFor(configProvider);
+  updateModelPill();
+  renderProviderPopoverList();
+});
+$('#refreshModelsBtn').addEventListener('click', () => run('models', { provider: configProvider }));
+$('#mpLogoutBtn').addEventListener('click', () => {
+  run('logout', { provider: configProvider, connection: providersState[configProvider]?.connection });
+});
+$('#mpOpenaiOauthBtn').addEventListener('click', () => run('login', { provider: 'openai' }));
+$('#mpConnectSubmit').addEventListener('click', () => {
+  const key = $('#mpKeyInput').value.trim();
+  if (!key) return fail('auth_key');
+  if (connectTargetProvider === 'gigachat') {
+    run('connect', {
+      provider: 'gigachat',
+      auth_key: key,
+      scope: $('#mpGigaScope').value,
+      insecure_tls: $('#mpGigaInsecure').checked,
+    });
+  } else {
+    run('connect', { provider: connectTargetProvider, api_key: key });
+  }
+});
+
+// Settings view forms
 $('#btn-openai-login').addEventListener('click', () => run('login', { provider: 'openai' }));
 $('#btn-openai-logout').addEventListener('click', () => run('logout', { provider: 'openai', connection: providersState.openai?.connection }));
 $('#btn-anthropic-connect').addEventListener('click', () => {
@@ -1076,6 +1254,12 @@ $('#btn-anthropic-connect').addEventListener('click', () => {
   run('connect', { provider: 'anthropic', api_key: key });
 });
 $('#btn-anthropic-logout').addEventListener('click', () => run('logout', { provider: 'anthropic', connection: providersState.anthropic?.connection }));
+$('#btn-gemini-connect').addEventListener('click', () => {
+  const key = $('#input-gemini-key').value.trim();
+  if (!key) return fail('auth_key');
+  run('connect', { provider: 'gemini', api_key: key });
+});
+$('#btn-gemini-logout').addEventListener('click', () => run('logout', { provider: 'gemini', connection: providersState.gemini?.connection }));
 $('#btn-gigachat-connect').addEventListener('click', () => {
   const key = $('#input-gigachat-key').value.trim();
   if (!key) return fail('auth_key');
@@ -1106,14 +1290,17 @@ chatView.addEventListener('scroll', () => { scrollDownBtn.hidden = currentView !
 scrollDownBtn.addEventListener('click', scrollBottom);
 
 document.addEventListener('click', e => {
-  if (!e.target.closest('.popover, #menuBtn, #plusBtn, #modelPill')) closePopovers();
+  if (!e.target.closest('.popover, #menuBtn, #plusBtn, #modelPill, #connectHintBtn')) closePopovers();
 });
 
 document.addEventListener('keydown', e => {
   if (e.isComposing) return;
   if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') { e.preventDefault(); hidePanel(); return; }
   if (e.key === 'Escape') {
-    if (!topMenu.hidden || !plusMenu.hidden || !modelPopover.hidden) closePopovers();
+    if (!modelPopover.hidden) {
+      if (!mpProvidersPage.hidden) closePopovers();
+      else setPopoverPage('providers');
+    } else if (!topMenu.hidden || !plusMenu.hidden) closePopovers();
     else if (currentView !== 'chat') setView('chat');
     else if (busy === 'ask') stop();
     else hidePanel();

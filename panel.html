@@ -36,7 +36,7 @@
       <h1 id="greeting">Привет!<br>Чем помочь сегодня?</h1>
       <div id="suggestions" class="suggestions"></div>
       <button id="connectHintBtn" class="connectHint m3-layer" type="button" hidden>
-        Подключить ChatGPT, Claude или GigaChat →
+        Подключить модель
       </button>
     </section>
 
@@ -71,7 +71,7 @@
         </div>
         <p class="cardHint" id="hint-openai">Sign in with ChatGPT (OAuth). Используется твой тариф, ключ не нужен.</p>
         <div class="cardActions">
-          <button id="btn-openai-login" class="primaryBtn m3-layer" type="button">Войти через ChatGPT</button>
+          <button id="btn-openai-login" class="primaryBtn m3-layer" type="button">Войти через браузер ↗</button>
           <a id="link-openai-usage" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer" hidden>Лимиты ↗</a>
           <button id="btn-openai-logout" class="ghostBtn danger m3-layer" type="button" hidden>Выйти</button>
         </div>
@@ -87,12 +87,31 @@
           <input id="input-anthropic-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-api03-..." aria-label="API-ключ Anthropic">
           <div class="cardActions">
             <button id="btn-anthropic-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
-            <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Взять ключ ↗</a>
+            <a class="ghostLink" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Открыть Console ↗</a>
           </div>
         </div>
         <div class="cardActions" id="connected-anthropic" hidden>
           <a class="ghostLink" href="https://console.anthropic.com/settings/billing" target="_blank" rel="noopener noreferrer">Биллинг ↗</a>
           <button id="btn-anthropic-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
+        </div>
+      </div>
+
+      <div class="providerCard" data-card="gemini">
+        <div class="cardTop">
+          <div class="cardTitle"><span class="cardIcon"></span><strong>Gemini</strong></div>
+          <span class="statePill" id="state-gemini">Не подключён</span>
+        </div>
+        <p class="cardHint" id="hint-gemini">Google AI Studio API. Поддерживает thinking и живой стрим.</p>
+        <div class="fieldStack" id="form-gemini">
+          <input id="input-gemini-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza..." aria-label="API-ключ Gemini">
+          <div class="cardActions">
+            <button id="btn-gemini-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
+            <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">AI Studio ↗</a>
+          </div>
+        </div>
+        <div class="cardActions" id="connected-gemini" hidden>
+          <a class="ghostLink" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Ключи ↗</a>
+          <button id="btn-gemini-logout" class="ghostBtn danger m3-layer" type="button">Отключить</button>
         </div>
       </div>
 
@@ -156,13 +175,25 @@
       <button type="button" role="menuitem" id="plusSettings" class="menuItem m3-layer"><span class="miIcon" data-icon="sliders"></span><span>Подключения</span></button>
     </div>
 
+    <!-- Upward 3-level Model / Effort / Browser-Connect Popover -->
     <div id="modelPopover" class="popover modelPopover" hidden>
-      <div class="mpTabs" role="tablist" aria-label="Провайдер">
-        <button class="mpTab m3-layer" type="button" role="tab" data-provider="openai" aria-selected="false"><span class="tabDot"></span><span>ChatGPT</span></button>
-        <button class="mpTab m3-layer" type="button" role="tab" data-provider="anthropic" aria-selected="false"><span class="tabDot"></span><span>Claude</span></button>
-        <button class="mpTab m3-layer" type="button" role="tab" data-provider="gigachat" aria-selected="false"><span class="tabDot"></span><span>GigaChat</span></button>
+      <!-- Level 1: Providers list -->
+      <div id="mpProvidersPage" class="mpPage">
+        <div class="mpHeader">
+          <span class="mpHeaderTitle">Модели</span>
+          <button id="mpOpenSettings" type="button" class="iconBtn smallIconBtn m3-layer" title="Все настройки" aria-label="Все настройки"></button>
+        </div>
+        <div id="mpProviderList" class="mpProviderList"></div>
       </div>
-      <div id="mpModelWrap" class="mpBody">
+
+      <!-- Level 2: Model & Effort submenu -->
+      <div id="mpConfigPage" class="mpPage" hidden>
+        <div class="mpHeader">
+          <button id="mpConfigBack" type="button" class="mpBackBtn m3-layer" aria-label="Назад к списку"></button>
+          <span id="mpConfigLogo" class="mpMiniLogo"></span>
+          <span id="mpConfigTitle" class="mpHeaderTitle"></span>
+          <button id="refreshModelsBtn" type="button" class="iconBtn smallIconBtn m3-layer" title="Обновить модели" aria-label="Обновить модели"></button>
+        </div>
         <div class="mpRow">
           <label class="mpLabel">Модель</label>
           <select id="model" aria-label="Модель"></select>
@@ -172,9 +203,37 @@
           <div id="effortPills" class="effortPills"></div>
         </div>
         <div class="mpFoot">
-          <button id="refreshModelsBtn" type="button" class="textBtn m3-layer">Обновить список</button>
-          <button id="mpOpenSettings" type="button" class="textBtn m3-layer">Настройки</button>
+          <button id="mpLogoutBtn" type="button" class="textBtn danger m3-layer">Отключить</button>
+          <a id="mpUsageLink" class="ghostLink" href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Лимиты ↗</a>
         </div>
+      </div>
+
+      <!-- Level 3: Browser-assisted Connect sheet -->
+      <div id="mpConnectPage" class="mpPage" hidden>
+        <div class="mpHeader">
+          <button id="mpConnectBack" type="button" class="mpBackBtn m3-layer" aria-label="Назад к списку"></button>
+          <span id="mpConnectLogo" class="mpMiniLogo"></span>
+          <span id="mpConnectTitle" class="mpHeaderTitle"></span>
+        </div>
+        <p id="mpConnectHint" class="mpConnectHint"></p>
+        <a id="mpBrowserLink" class="primaryLinkBtn m3-layer" href="#" target="_blank" rel="noopener noreferrer" hidden>Открыть в браузере ↗</a>
+        <div id="mpConnectFields" class="fieldStack" hidden>
+          <select id="mpGigaScope" aria-label="Scope GigaChat" hidden>
+            <option value="GIGACHAT_API_PERS">GIGACHAT_API_PERS (личный)</option>
+            <option value="GIGACHAT_API_B2B">GIGACHAT_API_B2B (бизнес)</option>
+            <option value="GIGACHAT_API_CORP">GIGACHAT_API_CORP (корп.)</option>
+          </select>
+          <input id="mpKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="Вставь API-ключ…" aria-label="API-ключ">
+          <label id="mpGigaTlsRow" class="switchRow" hidden>
+            <span>Пропустить сертификат НУЦ</span>
+            <span class="m3-switch">
+              <input id="mpGigaInsecure" type="checkbox">
+              <span class="m3-track"><span class="m3-handle"></span></span>
+            </span>
+          </label>
+          <button id="mpConnectSubmit" class="primaryBtn m3-layer" type="button">Подключить</button>
+        </div>
+        <button id="mpOpenaiOauthBtn" class="primaryBtn m3-layer" type="button" hidden>Войти через браузер ↗</button>
       </div>
     </div>
 
@@ -188,13 +247,13 @@
       <textarea id="promptInput" rows="1" maxlength="32000" placeholder="Спросите о чём угодно" aria-label="Спросите о чём угодно"></textarea>
 
       <div class="composerBar">
-        <button id="plusBtn" class="circleBtn m3-layer" type="button" title="Действия" aria-label="Действия" aria-expanded="false"></button>
+        <button id="plusBtn" class="plusBtn m3-layer" type="button" title="Действия" aria-label="Действия" aria-expanded="false"></button>
         <div class="composerRight">
           <button id="modelPill" class="modelPill m3-layer" type="button" aria-expanded="false">
-            <span class="mpPrefix">Модель:</span>
-            <strong id="modelPillLabel">Подключить</strong>
+            <span id="modelPillLogo" class="mpPillLogo" hidden></span>
+            <span id="modelPillLabel">Модели</span>
           </button>
-          <button id="voiceBtn" class="circleBtn m3-layer" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"></button>
+          <button id="voiceBtn" class="circleBtn tonalBtn m3-layer" type="button" title="Голосовой ввод" aria-label="Голосовой ввод" aria-pressed="false"></button>
           <button id="send" class="sendFab m3-layer" type="button" title="Отправить" aria-label="Отправить"></button>
         </div>
       </div>

@@ -49,14 +49,17 @@ DYNAMIC = 'dynamic_agent_client'
 ANTHROPIC_API = 'https://api.anthropic.com/v1'
 ANTHROPIC_VERSION = '2023-06-01'
 
+GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta'
+
 GIGACHAT_OAUTH = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth'
 GIGACHAT_API = 'https://gigachat.devices.sberbank.ru/api/v1'
 GIGACHAT_SCOPES = ('GIGACHAT_API_PERS', 'GIGACHAT_API_B2B', 'GIGACHAT_API_CORP')
 
-PROVIDERS = ('openai', 'anthropic', 'gigachat')
+PROVIDERS = ('openai', 'anthropic', 'gemini', 'gigachat')
 PROVIDER_LABELS = {
     'openai': 'ChatGPT',
     'anthropic': 'Claude',
+    'gemini': 'Gemini',
     'gigachat': 'GigaChat',
 }
 
@@ -114,7 +117,7 @@ def normalize_vault(raw):
     legacy_keys = ('host', 'client_id', 'sub', 'email', 'connection', 'access_token',
                    'refresh_token', 'scope', 'expires', 'id_token', 'models')
     openai = {k: raw[k] for k in legacy_keys if k in raw}
-    return {'version': 2, 'providers': {'openai': openai, 'anthropic': {}, 'gigachat': {}}}
+    return {'version': 2, 'providers': {'openai': openai, 'anthropic': {}, 'gemini': {}, 'gigachat': {}}}
 
 
 def load_vault():
@@ -496,6 +499,15 @@ def anthropic_levels(model_id):
     return []
 
 
+def gemini_levels(model_id):
+    slug = (model_id or '').lower()
+    if any(k in slug for k in ('gemini-4', 'gemini-3', 'gemini-2.5', 'thinking')):
+        if 'lite' in slug and '2.5' not in slug and '3' not in slug and '4' not in slug:
+            return []
+        return ['low', 'medium', 'high']
+    return []
+
+
 def gigachat_levels(model_id):
     slug = (model_id or '').lower()
     if any(k in slug for k in ('reasoning', 'thinking', 'ultra', 'max', 'gigachat-3')):
@@ -544,6 +556,43 @@ def catalog_anthropic(vault):
     return models
 
 
+def catalog_gemini(vault):
+    entry = vault['providers']['gemini']
+    if not entry.get('api_key'):
+        raise Problem('auth_key')
+    with NET.get(
+        GEMINI_API + '/models?pageSize=100',
+        headers={'x-goog-api-key': entry['api_key']},
+        allow_redirects=False,
+        timeout=(12, 25),
+    ) as r:
+        if r.status_code in (400, 401, 403):
+            try:
+                msg = str(r.json().get('error', {}).get('message', '')).lower()
+            except ValueError:
+                msg = ''
+            if r.status_code == 401 or 'api key' in msg or 'key not valid' in msg:
+                raise Problem('auth_key')
+        check(r)
+        rows = r.json().get('models', [])
+    models = []
+    for row in rows:
+        methods = row.get('supportedGenerationMethods') or []
+        if 'generateContent' not in methods:
+            continue
+        raw_name = str(row.get('name') or '')
+        mid = raw_name[7:] if raw_name.startswith('models/') else raw_name
+        if not mid or 'embed' in mid.lower() or 'imagen' in mid.lower() or 'veo' in mid.lower() or 'tts' in mid.lower():
+            continue
+        label = row.get('displayName') or mid
+        models.append(dict(id=mid, label=label, levels=gemini_levels(mid)))
+    if not models:
+        raise Problem('empty')
+    entry['models'] = models
+    save_vault(vault)
+    return models
+
+
 def catalog_gigachat(vault):
     entry = ensure_gigachat_token(vault)
     if not entry:
@@ -583,6 +632,8 @@ def is_connected(vault, provider):
         return bool(entry.get('access_token') and entry.get('connection'))
     if provider == 'anthropic':
         return bool(entry.get('api_key') and entry.get('connection'))
+    if provider == 'gemini':
+        return bool(entry.get('api_key') and entry.get('connection'))
     if provider == 'gigachat':
         return bool(entry.get('auth_key') and entry.get('connection'))
     return False
@@ -594,7 +645,7 @@ def provider_summary(vault, provider):
     hint = ''
     if provider == 'openai':
         hint = entry.get('email', '') if connected else ''
-    elif provider == 'anthropic':
+    elif provider in ('anthropic', 'gemini'):
         hint = entry.get('hint', '') if connected else ''
     elif provider == 'gigachat':
         hint = entry.get('scope', GIGACHAT_SCOPES[0]) if connected else ''
@@ -621,6 +672,8 @@ def refresh_catalog(vault, provider):
         return catalog_openai(vault)
     if provider == 'anthropic':
         return catalog_anthropic(vault)
+    if provider == 'gemini':
+        return catalog_gemini(vault)
     if provider == 'gigachat':
         return catalog_gigachat(vault)
     raise Problem('request')
@@ -672,6 +725,25 @@ def anthropic_request_body(msg):
         body['system'] = system
     if effort:
         body['output_config'] = dict(effort=effort)
+    return body
+
+
+def gemini_request_body(msg):
+    model, effort, clean, system = clean_messages(msg)
+    contents = [
+        dict(role='model' if item['role'] == 'assistant' else 'user', parts=[dict(text=item['content'])])
+        for item in clean
+    ]
+    body = dict(contents=contents)
+    if system:
+        body['systemInstruction'] = dict(parts=[dict(text=system)])
+    if effort:
+        if '2.5' in model.lower():
+            budgets = {'none': 0, 'minimal': 512, 'low': 1024, 'medium': 8192, 'high': 24576, 'xhigh': 24576, 'max': 24576}
+            body['generationConfig'] = dict(thinkingConfig=dict(includeThoughts=True, thinkingBudget=budgets.get(effort, 8192)))
+        else:
+            lvl = effort if effort in ('minimal', 'low', 'medium', 'high') else 'high'
+            body['generationConfig'] = dict(thinkingConfig=dict(includeThoughts=True, thinkingLevel=lvl))
     return body
 
 
@@ -796,6 +868,37 @@ def stream_anthropic(lines, started=None):
     return emit('done', usage=usage_dict(in_tok, out_tok), elapsed_ms=elapsed_since(t0))
 
 
+def stream_gemini(lines, started=None):
+    t0 = time.monotonic() if started is None else started
+    written = 0
+    in_tok = None
+    out_tok = None
+    for event in events(lines):
+        if event.get('error'):
+            raise Problem(error_code(event.get('error')))
+        for cand in event.get('candidates') or []:
+            content = cand.get('content') or {}
+            for part in content.get('parts') or []:
+                text = part.get('text')
+                if not text:
+                    continue
+                if part.get('thought') is True:
+                    emit('thinking', text=text)
+                else:
+                    written += len(text)
+                    emit('delta', text=text)
+        um = event.get('usageMetadata') or {}
+        if 'promptTokenCount' in um:
+            in_tok = um.get('promptTokenCount')
+        cand_tok = um.get('candidatesTokenCount')
+        thought_tok = um.get('thoughtsTokenCount') or 0
+        if cand_tok is not None:
+            out_tok = int(cand_tok) + int(thought_tok)
+    if not written:
+        raise Problem('noText')
+    return emit('done', usage=usage_dict(in_tok, out_tok), elapsed_ms=elapsed_since(t0))
+
+
 def stream_gigachat(lines, started=None):
     t0 = time.monotonic() if started is None else started
     written = 0
@@ -914,7 +1017,7 @@ def handle_connect(msg):
         return handle_login()
     with locked():
         vault = load_vault()
-        if provider == 'anthropic':
+        if provider in ('anthropic', 'gemini'):
             api_key = str(msg.get('api_key') or '').strip()
             if not api_key or len(api_key) > 500 or re.search(r'\s', api_key):
                 raise Problem('auth_key')
@@ -924,14 +1027,14 @@ def handle_connect(msg):
                 'connection': secrets.token_hex(16),
                 'models': [],
             }
-            old = vault['providers']['anthropic']
-            vault['providers']['anthropic'] = candidate
+            old = vault['providers'][provider]
+            vault['providers'][provider] = candidate
             try:
-                models = catalog_anthropic(vault)
+                models = catalog_anthropic(vault) if provider == 'anthropic' else catalog_gemini(vault)
             except Exception:
-                vault['providers']['anthropic'] = old
+                vault['providers'][provider] = old
                 raise
-            emit_ready(vault, 'anthropic', models)
+            emit_ready(vault, provider, models)
             return
         if provider == 'gigachat':
             auth_key = normalize_gigachat_key(msg.get('auth_key'))
@@ -1016,6 +1119,20 @@ def handle_ask(msg):
         ) as response:
             check(response)
             stream_anthropic(response.iter_lines(chunk_size=512), started)
+    elif provider == 'gemini':
+        body = gemini_request_body(msg)
+        model_id = str(msg.get('model') or '').strip()
+        if not re.match(r'^[A-Za-z0-9._-]+$', model_id):
+            raise Problem('model')
+        url = f'{GEMINI_API}/models/{model_id}:streamGenerateContent?alt=sse'
+        headers = {
+            'x-goog-api-key': creds['api_key'],
+            'Content-Type': 'application/json',
+            'Accept': 'text/event-stream',
+        }
+        with NET.post(url, json=body, headers=headers, allow_redirects=False, stream=True, timeout=(15, 180)) as response:
+            check(response)
+            stream_gemini(response.iter_lines(chunk_size=512), started)
     elif provider == 'gigachat':
         headers = dict(access(creds), Accept='text/event-stream')
         try:
