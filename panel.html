@@ -251,10 +251,17 @@
   <!-- Screenshot-5 Inspired M3 Expressive Pill Composer -->
   <footer id="composerFooter">
     <div id="plusMenu" class="popover plusPopover" role="menu" hidden>
-      <button type="button" role="menuitem" id="plusAttach" class="menuItem m3-layer"><span class="miIcon" data-icon="page"></span><span id="plusAttachLabel">Прикрепить страницу</span></button>
-      <button type="button" role="menuitem" id="plusNewChat" class="menuItem m3-layer"><span class="miIcon" data-icon="plus"></span><span>Новый чат</span></button>
-      <button type="button" role="menuitem" id="plusSettings" class="menuItem m3-layer"><span class="miIcon" data-icon="sliders"></span><span>Провайдеры и настройки</span></button>
+      <button type="button" role="menuitem" id="plusPhoto" class="menuItem m3-layer"><span class="miIcon" data-icon="image"></span><span>Добавить фото или скриншот</span></button>
+      <button type="button" role="menuitem" id="plusScreenshot" class="menuItem m3-layer"><span class="miIcon" data-icon="camera"></span><span>Скриншот вкладки</span></button>
+      <button type="button" role="menuitem" id="plusPickTab" class="menuItem m3-layer"><span class="miIcon" data-icon="tabs"></span><span>Прикрепить другую вкладку</span></button>
+      <button type="button" role="menuitem" id="plusCheaper" class="menuItem m3-layer"><span class="miIcon" data-icon="tag"></span><span>Найти дешевле</span></button>
+      <div class="menuSep"></div>
+      <button type="button" role="menuitem" id="plusAttach" class="menuItem m3-layer"><span class="miIcon" data-icon="page"></span><span id="plusAttachLabel">Обновить страницу</span></button>
+      <button type="button" role="menuitem" id="plusSettings" class="menuItem m3-layer"><span class="miIcon" data-icon="sliders"></span><span>Настройки</span></button>
     </div>
+
+    <div id="tabPickerPopover" class="popover menuPopover tabPickerPopover" role="menu" hidden></div>
+    <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 
     <!-- Upward Popover: Direct Models + Effort (when connected) OR First-time Provider Connect -->
     <div id="modelPopover" class="popover modelPopover" hidden>
@@ -327,6 +334,8 @@
         <span id="attachTitle" class="attachTitle"></span>
         <button id="detachBtn" class="attachClose m3-layer" type="button" title="Убрать страницу" aria-label="Убрать контекст страницы"></button>
       </div>
+
+      <div id="imageStrip" class="imageStrip" hidden></div>
 
       <div id="composerWave" class="composerWave" aria-hidden="true" hidden>
         <div class="m3-wavy">

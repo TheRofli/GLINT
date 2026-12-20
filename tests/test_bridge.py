@@ -138,6 +138,31 @@ class RequestBodyTests(unittest.TestCase):
         with self.assertRaises(bridge.Problem):
             bridge.request_body({'model': 'x', 'input': [{'role': 'user', 'content': 'a'}, {'role': 'user', 'content': 'b'}]})
 
+    def test_multimodal_images_bodies(self):
+        img_b64 = base64.b64encode(b'\xff\xd8\xff\xe0fakejpeg').decode()
+        msg = {
+            'model': 'gpt-6.2-sol',
+            'input': [{'role': 'user', 'content': 'Что на скриншоте?'}],
+            'images': [{'mime': 'image/jpeg', 'data': img_b64}],
+        }
+        oa = bridge.request_body(msg)
+        self.assertIsInstance(oa['input'][0]['content'], list)
+        self.assertEqual(oa['input'][0]['content'][0]['type'], 'input_text')
+        self.assertEqual(oa['input'][0]['content'][1]['type'], 'input_image')
+        self.assertTrue(oa['input'][0]['content'][1]['image_url'].startswith('data:image/jpeg;base64,'))
+
+        an = bridge.anthropic_request_body(msg)
+        self.assertEqual(an['messages'][0]['content'][0]['type'], 'image')
+        self.assertEqual(an['messages'][0]['content'][0]['source']['media_type'], 'image/jpeg')
+        self.assertEqual(an['messages'][0]['content'][1]['type'], 'text')
+
+        gm = bridge.gemini_request_body(msg)
+        self.assertEqual(gm['contents'][0]['parts'][1]['inlineData']['mimeType'], 'image/jpeg')
+
+        bad = dict(msg, images=[{'mime': 'image/svg+xml', 'data': img_b64}])
+        with self.assertRaises(bridge.Problem):
+            bridge.request_body(bad)
+
 
 class StreamTests(unittest.TestCase):
     def collect(self, fn, events):

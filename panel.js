@@ -48,6 +48,10 @@ const effortPillsEl = $('#effortPills');
 const attachBar = $('#attachBar');
 const attachIconEl = $('#attachIcon');
 const attachTitleEl = $('#attachTitle');
+const imageStrip = $('#imageStrip');
+const tabPickerPopover = $('#tabPickerPopover');
+const fileInput = $('#fileInput');
+const composerCard = $('#composerCard');
 const inputEl = $('#promptInput');
 const composerWave = $('#composerWave');
 const newChatTopBtn = $('#newChatTopBtn');
@@ -106,6 +110,10 @@ let mediaRecorder = null;
 let mediaStream = null;
 let audioChunks = [];
 let recording = false;
+let winDictating = false;
+let winDictateTimer = 0;
+let attachedImages = []; // max 4: { id, mime, data, dataUrl }
+let pinnedTabId = null;
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -277,6 +285,7 @@ function buildSystemPrompt() {
 function closePopovers() {
   topMenu.hidden = true;
   plusMenu.hidden = true;
+  tabPickerPopover.hidden = true;
   modelPopover.hidden = true;
   menuBtn.setAttribute('aria-expanded', 'false');
   plusBtn.setAttribute('aria-expanded', 'false');
@@ -722,11 +731,116 @@ function scrollBottom() {
   scrollDownBtn.hidden = true;
 }
 
+function renderImageStrip() {
+  imageStrip.replaceChildren();
+  imageStrip.hidden = attachedImages.length === 0;
+  for (const img of attachedImages) {
+    const wrap = el('div', 'imgThumb');
+    const im = document.createElement('img');
+    im.src = img.dataUrl;
+    im.alt = 'Вложение';
+    const rm = el('button', 'imgRemove', '×');
+    rm.type = 'button';
+    rm.title = 'Убрать изображение';
+    rm.setAttribute('aria-label', 'Убрать изображение');
+    rm.addEventListener('click', () => {
+      attachedImages = attachedImages.filter(x => x.id !== img.id);
+      renderImageStrip();
+      syncControls();
+    });
+    wrap.append(im, rm);
+    imageStrip.append(wrap);
+  }
+}
+
+async function compressImageSource(blobOrDataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxEdge = 1280;
+      let w = img.naturalWidth || img.width;
+      let h = img.naturalHeight || img.height;
+      if (!w || !h) return reject(new Error('empty'));
+      const scale = Math.min(1, maxEdge / Math.max(w, h));
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      const outUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const data = outUrl.split(',')[1] || '';
+      if (!data) return reject(new Error('encode'));
+      resolve({ id: crypto.randomUUID(), mime: 'image/jpeg', data, dataUrl: outUrl });
+    };
+    img.onerror = () => reject(new Error('decode'));
+    if (typeof blobOrDataUrl === 'string') {
+      img.src = blobOrDataUrl;
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => { img.src = String(reader.result || ''); };
+      reader.onerror = () => reject(new Error('read'));
+      reader.readAsDataURL(blobOrDataUrl);
+    }
+  });
+}
+
+async function addImages(items) {
+  for (const item of items) {
+    if (attachedImages.length >= 4) break;
+    try {
+      const encoded = await compressImageSource(item);
+      attachedImages.push(encoded);
+    } catch {}
+  }
+  renderImageStrip();
+  syncControls();
+}
+
+function renderTabsPicker(tabs) {
+  tabPickerPopover.replaceChildren();
+  if (!tabs || !tabs.length) {
+    tabPickerPopover.append(el('div', 'emptyHint', 'Нет доступных вкладок.'));
+    return;
+  }
+  for (const t of tabs) {
+    const btn = el('button', 'menuItem m3-layer');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitem');
+    const ic = el('span', 'miIcon');
+    ic.append(searchIcon(t.active ? 'page' : 'globe', 15));
+    const txt = el('span', 'mpRowText');
+    txt.append(el('span', 'tabPickTitle', t.title + (t.active ? ' (текущая)' : '')));
+    if (t.domain) txt.append(el('span', 'tabPickSub', t.domain));
+    btn.append(ic, txt);
+    btn.addEventListener('click', () => {
+      closePopovers();
+      attached = true;
+      pinnedTabId = t.active ? null : t.id;
+      if (hostKind === 'overlay') {
+        chrome.runtime.sendMessage({ type: 'glint-attach-tab', tabId: t.id }, res => {
+          if (!res) return;
+          if (res.mode) panelMode = res.mode;
+          if (typeof res.term === 'string') searchTerm = res.term;
+          if (Array.isArray(res.results)) pageResults = res.results;
+          if ('pageContext' in res) pageContext = res.pageContext || null;
+          updateAttachUi();
+          renderGreetingAndSuggestions();
+        });
+      } else {
+        try { source?.postMessage({ type: 'attachTab', tabId: t.id }); } catch {}
+      }
+    });
+    tabPickerPopover.append(btn);
+  }
+}
+
 function syncControls() {
   const st = getCurrentProviderState();
   const generating = busy === 'ask';
   const canSend = st.connected && !!(st.models && st.models.length) && !busy && !pending;
-  sendBtn.disabled = !generating && !(canSend && inputEl.value.trim());
+  sendBtn.disabled = !generating && !(canSend && (inputEl.value.trim() || attachedImages.length > 0));
   setSendIcon(generating ? 'stop' : 'send');
   voiceBtn.classList.toggle('transcribing', busy === 'transcribe');
   $('#refreshModelsBtn').disabled = !!busy || !st.connected;
@@ -963,6 +1077,11 @@ function ask() {
   const packet = { provider: activeProvider, connection: st.connection, model: model.id, effort, input: [...history, { role: 'user', content: pending }] };
   const sys = buildSystemPrompt();
   if (sys) packet.system = sys;
+  if (attachedImages.length) {
+    packet.images = attachedImages.map(({ mime, data }) => ({ mime, data }));
+    attachedImages = [];
+    renderImageStrip();
+  }
   run('ask', packet);
 }
 
@@ -970,13 +1089,15 @@ function submit() {
   if (busy === 'ask') return stop();
   if (!anyConnected()) { openModelPopover('providers'); return; }
   const st = getCurrentProviderState();
-  if (!st.connected || busy || pending || !inputEl.value.trim()) return;
+  const hasContent = !!inputEl.value.trim() || attachedImages.length > 0;
+  if (!st.connected || busy || pending || !hasContent) return;
+  if (winDictating) stopWinDictateVisual();
   closePopovers();
   if (currentView !== 'chat') setView('chat');
-  pending = inputEl.value.trim();
+  pending = inputEl.value.trim() || 'Посмотри на прикреплённое изображение и объясни главное.';
   inputEl.value = '';
   resizeInput();
-  addUserBubble(pending, history.length);
+  addUserBubble(pending + (attachedImages.length ? ` [${attachedImages.length} фото]` : ''), history.length);
   ask();
 }
 
@@ -1242,11 +1363,23 @@ function resolveVoiceProvider() {
   return 'windows';
 }
 
-function stopVoice() {
-  recording = false;
+function stopWinDictateVisual() {
+  winDictating = false;
+  if (winDictateTimer) { clearTimeout(winDictateTimer); winDictateTimer = 0; }
   voiceBtn.classList.remove('recording');
   voiceBtn.setAttribute('aria-pressed', 'false');
   voiceBtn.replaceChildren(searchIcon('mic', 17));
+}
+
+function resetWinDictateTimer() {
+  if (!winDictating) return;
+  if (winDictateTimer) clearTimeout(winDictateTimer);
+  winDictateTimer = setTimeout(stopWinDictateVisual, 7000);
+}
+
+function stopVoice() {
+  recording = false;
+  stopWinDictateVisual();
   inputEl.hidden = false;
   composerWave.hidden = true;
   try { recognition?.stop(); } catch {}
@@ -1259,9 +1392,17 @@ function stopVoice() {
 
 function startWindowsDictation() {
   if (currentView !== 'chat') setView('chat');
+  if (winDictating) {
+    stopWinDictateVisual();
+    run('win_dictate');
+    return;
+  }
   inputEl.focus();
+  winDictating = true;
   voiceBtn.classList.add('recording');
-  setTimeout(() => voiceBtn.classList.remove('recording'), 900);
+  voiceBtn.setAttribute('aria-pressed', 'true');
+  voiceBtn.replaceChildren(searchIcon('waveform', 17));
+  resetWinDictateTimer();
   run('win_dictate');
 }
 
@@ -1433,6 +1574,10 @@ async function connectToHost() {
       applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
       try { source?.postMessage({ type: 'getContext' }); } catch {}
     } else if (msg.type === 'context') {
+      if (pinnedTabId && msg.tabId && !msg.pinnedTabId && msg.tabId !== pinnedTabId) {
+        return; // Keep explicitly pinned tab until user detaches/refreshes.
+      }
+      if (msg.pinnedTabId) pinnedTabId = msg.pinnedTabId;
       if (typeof msg.dark === 'boolean') systemDark = msg.dark;
       if (msg.mode) panelMode = msg.mode;
       if (typeof msg.term === 'string') searchTerm = msg.term;
@@ -1440,6 +1585,14 @@ async function connectToHost() {
       if (Array.isArray(msg.results)) pageResults = msg.results;
       if ('pageContext' in msg) pageContext = msg.pageContext || null;
       applyTheme(); updateAttachUi(); renderGreetingAndSuggestions();
+    } else if (msg.type === 'closeSelf') {
+      window.close();
+    } else if (msg.type === 'tabsList') {
+      renderTabsPicker(msg.tabs);
+    } else if (msg.type === 'screenshotCaptured' && msg.dataUrl) {
+      addImages([msg.dataUrl]);
+    } else if (msg.type === 'screenshotError' && msg.reason) {
+      notice('Скриншот недоступен', msg.reason);
     } else if (msg.type === 'widthChanged') { isWide = !!msg.wide; applyWidthMenu(); }
   };
 
@@ -1506,10 +1659,62 @@ plusBtn.addEventListener('click', e => {
   e.stopPropagation();
   const open = plusMenu.hidden; closePopovers(); plusMenu.hidden = !open; plusBtn.setAttribute('aria-expanded', String(open));
 });
-$('#plusAttach').addEventListener('click', () => { closePopovers(); attached = true; try { source?.postMessage({ type: 'getContext' }); } catch {} updateAttachUi(); });
-$('#plusNewChat').addEventListener('click', newChat);
+$('#plusPhoto').addEventListener('click', () => { closePopovers(); fileInput.click(); });
+fileInput.addEventListener('change', () => {
+  if (fileInput.files?.length) addImages([...fileInput.files]);
+  fileInput.value = '';
+});
+$('#plusScreenshot').addEventListener('click', () => {
+  closePopovers();
+  if (hostKind === 'overlay') {
+    chrome.runtime.sendMessage({ type: 'glint-capture-screenshot' }, res => {
+      if (res?.dataUrl) addImages([res.dataUrl]);
+      else notice('Скриншот недоступен', res?.error || 'Не удалось снять скриншот текущей вкладки.');
+    });
+  } else {
+    try { source?.postMessage({ type: 'captureScreenshot' }); } catch {}
+  }
+});
+$('#plusPickTab').addEventListener('click', e => {
+  e.stopPropagation();
+  closePopovers();
+  tabPickerPopover.hidden = false;
+  tabPickerPopover.replaceChildren(el('div', 'emptyHint', 'Загружаю вкладки…'));
+  if (hostKind === 'overlay') {
+    chrome.runtime.sendMessage({ type: 'glint-list-tabs' }, res => renderTabsPicker(res?.tabs || []));
+  } else {
+    try { source?.postMessage({ type: 'listTabs' }); } catch {}
+  }
+});
+$('#plusCheaper').addEventListener('click', () => {
+  closePopovers();
+  if (!anyConnected()) { openModelPopover('providers'); return; }
+  attached = true;
+  updateAttachUi();
+  inputEl.value = 'Найди этот товар или похожие варианты дешевле. Определи название и цену со страницы, предложи более выгодные альтернативы и оформи компактную Markdown-таблицу с прямыми кликабельными ссылками для поиска цены (Яндекс Маркет, Ozon, Wildberries, Google Покупки или профильные площадки для цифровых товаров).';
+  submit();
+});
+$('#plusAttach').addEventListener('click', () => { closePopovers(); pinnedTabId = null; attached = true; try { source?.postMessage({ type: 'getContext' }); } catch {} updateAttachUi(); });
 $('#plusSettings').addEventListener('click', () => setView('settings'));
-$('#detachBtn').addEventListener('click', () => { attached = false; updateAttachUi(); });
+$('#detachBtn').addEventListener('click', () => { attached = false; pinnedTabId = null; updateAttachUi(); });
+
+inputEl.addEventListener('paste', e => {
+  const items = [...(e.clipboardData?.items || [])];
+  const imgFiles = items.filter(it => it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+  if (imgFiles.length) {
+    e.preventDefault();
+    addImages(imgFiles);
+  }
+});
+composerCard.addEventListener('dragover', e => {
+  if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); composerCard.classList.add('dragOver'); }
+});
+composerCard.addEventListener('dragleave', () => composerCard.classList.remove('dragOver'));
+composerCard.addEventListener('drop', e => {
+  composerCard.classList.remove('dragOver');
+  const files = [...(e.dataTransfer?.files || [])].filter(f => f.type.startsWith('image/'));
+  if (files.length) { e.preventDefault(); addImages(files); }
+});
 
 modelPill.addEventListener('click', e => {
   e.stopPropagation();
@@ -1580,7 +1785,7 @@ $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.targe
 
 voiceBtn.addEventListener('click', toggleVoice);
 sendBtn.addEventListener('click', submit);
-inputEl.addEventListener('input', () => { resizeInput(); syncControls(); });
+inputEl.addEventListener('input', () => { resizeInput(); syncControls(); if (winDictating) resetWinDictateTimer(); });
 chatView.addEventListener('scroll', () => { scrollDownBtn.hidden = currentView !== 'chat' || isNearBottom(180); });
 scrollDownBtn.addEventListener('click', scrollBottom);
 

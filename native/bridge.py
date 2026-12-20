@@ -754,9 +754,47 @@ def clean_messages(msg):
     return model, effort, clean, system
 
 
+IMAGE_MIMES = ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
+MAX_IMAGES = 4
+MAX_IMAGE_BYTES = 1_200_000
+
+
+def clean_images(msg):
+    raw_list = msg.get('images')
+    if not raw_list:
+        return []
+    if not isinstance(raw_list, list) or len(raw_list) > MAX_IMAGES:
+        raise Problem('request')
+    out = []
+    total = 0
+    for item in raw_list:
+        if not isinstance(item, dict):
+            raise Problem('request')
+        mime = str(item.get('mime') or '').strip().lower()
+        data = item.get('data')
+        if mime not in IMAGE_MIMES or not isinstance(data, str) or not data:
+            raise Problem('request')
+        try:
+            decoded = base64.b64decode(data, validate=True)
+        except Exception:
+            raise Problem('request') from None
+        total += len(decoded)
+        if not decoded or total > MAX_IMAGE_BYTES:
+            raise Problem('size')
+        out.append((mime, data))
+    return out
+
+
 def request_body(msg):
-    """Build OpenAI Responses API payload (kept public for backward-compat & tests)."""
+    """Build OpenAI Responses API payload (with optional multimodal input_image parts)."""
     model, effort, clean, system = clean_messages(msg)
+    images = clean_images(msg)
+    if images:
+        last_text = clean[-1]['content']
+        content = [{'type': 'input_text', 'text': last_text}]
+        for mime, data in images:
+            content.append({'type': 'input_image', 'image_url': f'data:{mime};base64,{data}'})
+        clean[-1] = {'role': 'user', 'content': content}
     body = dict(model=model, input=clean, store=False, stream=True)
     if system:
         body['instructions'] = system
@@ -767,6 +805,15 @@ def request_body(msg):
 
 def anthropic_request_body(msg):
     model, effort, clean, system = clean_messages(msg)
+    images = clean_images(msg)
+    if images:
+        last_text = clean[-1]['content']
+        content = [
+            {'type': 'image', 'source': {'type': 'base64', 'media_type': mime, 'data': data}}
+            for mime, data in images
+        ]
+        content.append({'type': 'text', 'text': last_text})
+        clean[-1] = {'role': 'user', 'content': content}
     body = dict(model=model, max_tokens=16384, messages=clean, stream=True)
     if system:
         body['system'] = system
@@ -777,10 +824,14 @@ def anthropic_request_body(msg):
 
 def gemini_request_body(msg):
     model, effort, clean, system = clean_messages(msg)
+    images = clean_images(msg)
     contents = [
         dict(role='model' if item['role'] == 'assistant' else 'user', parts=[dict(text=item['content'])])
         for item in clean
     ]
+    if images:
+        for mime, data in images:
+            contents[-1]['parts'].append({'inlineData': {'mimeType': mime, 'data': data}})
     body = dict(contents=contents)
     if system:
         body['systemInstruction'] = dict(parts=[dict(text=system)])
@@ -1034,19 +1085,52 @@ def voice_summary(vault):
 
 
 def trigger_windows_dictation():
-    """Open the built-in Windows 10/11 voice typing overlay (Win+H) via stdlib ctypes."""
+    """Open or toggle built-in Windows 10/11 voice typing (Win+H) via atomic SendInput."""
     if sys.platform != 'win32':
         raise Problem('voice_unavailable')
-    time.sleep(0.06)
-    user32 = ctypes.windll.user32
+    time.sleep(0.05)
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ('wVk', ctypes.c_ushort),
+            ('wScan', ctypes.c_ushort),
+            ('dwFlags', ctypes.c_ulong),
+            ('time', ctypes.c_ulong),
+            ('dwExtraInfo', ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [('ki', KEYBDINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [
+            ('type', ctypes.c_ulong),
+            ('u', _INPUT_UNION),
+        ]
+
+    input_keyboard = 1
+    keyeventf_extended = 0x0001
+    keyeventf_keyup = 0x0002
     vk_lwin = 0x5B
     vk_h = 0x48
-    keyeventf_keyup = 0x0002
-    user32.keybd_event(vk_lwin, 0, 0, 0)
-    user32.keybd_event(vk_h, 0, 0, 0)
-    time.sleep(0.03)
-    user32.keybd_event(vk_h, 0, keyeventf_keyup, 0)
-    user32.keybd_event(vk_lwin, 0, keyeventf_keyup, 0)
+    extra = ctypes.c_ulong(0)
+    extra_ptr = ctypes.pointer(extra)
+
+    def make_key(vk, flags):
+        inp = INPUT()
+        inp.type = input_keyboard
+        inp.u.ki = KEYBDINPUT(vk, 0, flags, 0, extra_ptr)
+        return inp
+
+    seq = (INPUT * 4)(
+        make_key(vk_lwin, keyeventf_extended),
+        make_key(vk_h, 0),
+        make_key(vk_h, keyeventf_keyup),
+        make_key(vk_lwin, keyeventf_extended | keyeventf_keyup),
+    )
+    sent = ctypes.windll.user32.SendInput(4, seq, ctypes.sizeof(INPUT))
+    if sent != 4:
+        raise Problem('voice_unavailable')
 
 
 def handle_win_dictate():
