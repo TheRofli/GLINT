@@ -163,52 +163,34 @@
       <p id="modelsEmptyHint" class="emptyHint" hidden>Сначала подключи провайдера, чтобы управлять списком моделей.</p>
     </div>
 
-    <!-- Tab 3: Voice Input (GigaAM-v4 RNN-T, Groq Whisper, Windows Win+H) -->
+    <!-- Tab 3: Voice Input (built-in Telegram TinyASR WASM + extra language packs) -->
     <div id="tab-voice" class="tabPane" role="tabpanel" hidden>
-      <div id="voiceOptions" class="voiceOptions" role="radiogroup" aria-label="Источник голосового ввода"></div>
-      <div class="providerCard" id="gigaamCard">
+      <div class="providerCard" id="asrMainCard">
         <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon" id="gigaamCardIcon"></span><strong>GigaAM-v4 RNN-T</strong></div>
-          <span class="statePill" id="state-gigaam">Не скачана</span>
+          <div class="cardTitle"><span class="cardIcon" id="asrCardIcon"></span><strong>Telegram TinyASR</strong></div>
+          <span class="statePill ok" id="state-asr">Встроен</span>
         </div>
-        <p class="cardHint" id="hint-gigaam">Локальная офлайн-модель от Сбера (INT8, ~200 МБ). Точное распознавание RU + EN с пунктуацией без API-ключей.</p>
-        <div class="cardActions" id="actions-gigaam-install">
-          <button id="btn-gigaam-install" class="primaryBtn m3-layer" type="button">Скачать модель (~200 МБ)</button>
+        <p class="cardHint">Распознавание речи в реальном времени прямо в поле ввода (офлайн WebAssembly, без ключей). Русский, английский и украинский уже встроены.</p>
+        <div class="prefField">
+          <span class="mpLabel">Язык распознавания</span>
+          <select id="asrLangSelect" aria-label="Язык распознавания"></select>
         </div>
-        <div id="gigaamProgressWrap" class="m3-progress-wrap" hidden>
+        <div id="asrProgressWrap" class="m3-progress-wrap" hidden>
           <div class="m3-progress-head">
-            <span id="gigaamProgressLabel" class="m3-progress-label">Подготовка…</span>
-            <span id="gigaamProgressPct" class="m3-progress-pct">0%</span>
+            <span id="asrProgressLabel" class="m3-progress-label">Загрузка…</span>
+            <span id="asrProgressPct" class="m3-progress-pct">0%</span>
           </div>
-          <div id="gigaamProgressBar" class="m3-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-            <div id="gigaamProgressFill" class="m3-progress-fill"></div>
+          <div id="asrProgressBar" class="m3-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="asrProgressFill" class="m3-progress-fill"></div>
           </div>
         </div>
-        <p class="cardFeedback" id="gigaamFeedback" hidden></p>
-        <div class="cardActions" id="actions-gigaam-ready" hidden>
-          <button id="btn-gigaam-remove" class="ghostBtn danger m3-layer" type="button">Удалить модель</button>
-        </div>
+        <p class="cardFeedback" id="asrFeedback" hidden></p>
       </div>
-      <div class="providerCard" id="groqCard">
-        <div class="cardTop">
-          <div class="cardTitle"><span class="cardIcon" id="groqCardIcon"></span><strong>Groq Whisper</strong></div>
-          <span class="statePill" id="state-groq">Не подключён</span>
-        </div>
-        <p class="cardHint" id="hint-groq">Бесплатный быстрый Whisper (<code>whisper-large-v3-turbo</code>). Ключ шифруется в Windows DPAPI.</p>
-        <div class="fieldStack" id="form-groq">
-          <input id="input-groq-key" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_..." aria-label="API-ключ Groq">
-          <div class="cardActions">
-            <button id="btn-groq-connect" class="primaryBtn m3-layer" type="button">Подключить</button>
-            <a class="ghostLink" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Groq Console ↗</a>
-          </div>
-        </div>
-        <p class="cardFeedback" id="groqFeedback" hidden></p>
-        <div class="cardActions" id="connected-groq" hidden>
-          <a class="ghostLink" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Ключи ↗</a>
-          <button id="btn-groq-disconnect" class="ghostBtn danger m3-layer" type="button">Отключить</button>
-        </div>
+      <div class="prefField">
+        <span class="mpLabel">Языковые пакеты</span>
+        <div id="asrPacksList" class="asrPacksList"></div>
       </div>
-      <p class="tabNote">Groq Whisper и Gemini распознают русский и английский при любой раскладке клавиатуры. Системная диктовка Windows (<code>Win+H</code>) работает без ключей, но использует текущую раскладку ПК.</p>
+      <p class="tabNote">Движок и базовый пакет <code>en-ru-uk</code> работают локально под лицензией GPL-3.0. Дополнительные языки скачиваются с Hugging Face и хранятся в браузере (IndexedDB).</p>
     </div>
 
     <!-- Tab 4: Providers -->

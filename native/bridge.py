@@ -58,7 +58,6 @@ ANTHROPIC_API = 'https://api.anthropic.com/v1'
 ANTHROPIC_VERSION = '2023-06-01'
 
 GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta'
-GROQ_API = 'https://api.groq.com/openai/v1'
 
 GIGACHAT_OAUTH = 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth'
 GIGACHAT_API = 'https://gigachat.devices.sberbank.ru/api/v1'
@@ -74,16 +73,6 @@ PROVIDER_LABELS = {
 
 DIRECTORY = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'SearchGPTPanel'
 ACCOUNT = DIRECTORY / 'account.bin'
-GIGAAM_DIR = DIRECTORY / 'models' / 'gigaam'
-GIGAAM_CANDIDATES = ('gigaam-v4-e2e-rnnt', 'gigaam-v4-rnnt', 'gigaam-v4-onnx', 'gigaam-v3-e2e-rnnt', 'gigaam-v3-rnnt')
-GIGAAM_V4_REPO = 'istupakov/gigaam-v4-onnx'
-GIGAAM_V4_FILES = (
-    ('config.json', 259),
-    ('v4_rnnt_e2e_vocab.txt', 9982),
-    ('v4_rnnt_e2e_joint.int8.onnx', 704031),
-    ('v4_rnnt_e2e_decoder.int8.onnx', 2156674),
-    ('v4_rnnt_encoder.int8.onnx', 249687548),
-)
 NET = requests.Session()
 NET.trust_env = False  # Never read credentials from netrc.
 NET.headers['User-Agent'] = 'GlintPanel/1.0'
@@ -1279,309 +1268,6 @@ def emit_ready(vault, provider, models):
     )
 
 
-def gigaam_status(vault=None):
-    v = (vault or {}).get('voice') or {}
-    saved_model = str(v.get('gigaam_model') or '').strip()
-    marker = GIGAAM_DIR / 'ready.json'
-    has_files = False
-    if GIGAAM_DIR.exists():
-        if marker.exists():
-            has_files = True
-            if not saved_model:
-                try:
-                    saved_model = str(json.loads(marker.read_text(encoding='utf-8')).get('model') or '').strip()
-                except Exception:
-                    pass
-        else:
-            try:
-                has_files = any(GIGAAM_DIR.rglob('*.onnx'))
-            except OSError:
-                has_files = False
-    installed = bool(has_files and (saved_model or marker.exists() or has_files))
-    return installed, (saved_model if installed else '')
-
-
-def _download_gigaam_v4_files():
-    """Directly stream the 5 exact GigaAM-v4 RNN-T INT8 files from Hugging Face with real byte progress."""
-    GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
-    total_bytes = sum(sz for _, sz in GIGAAM_V4_FILES)
-    total_mb = total_bytes / (1024 * 1024)
-    done_bytes = 0
-    started = time.monotonic()
-    last_emit = 0.0
-    emit('progress', pct=36, text='Подключаюсь к Hugging Face…')
-    dl_sess = requests.Session()
-    dl_sess.headers.update(BROWSER_HEADERS)
-    for fname, expected in GIGAAM_V4_FILES:
-        dest = GIGAAM_DIR / fname
-        if dest.exists():
-            try:
-                cur_sz = dest.stat().st_size
-                if cur_sz == expected or (expected < 100_000 and cur_sz >= int(expected * 0.8)):
-                    done_bytes += expected
-                    continue
-            except OSError:
-                pass
-        url = f'https://huggingface.co/{GIGAAM_V4_REPO}/resolve/main/{fname}'
-        part = GIGAAM_DIR / (fname + '.part')
-        first_chunk = True
-        try:
-            with dl_sess.get(url, stream=True, allow_redirects=True, timeout=(15, 120)) as r:
-                check(r)
-                with open(part, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=262144):
-                        if not chunk:
-                            continue
-                        f.write(chunk)
-                        done_bytes += len(chunk)
-                        now = time.monotonic()
-                        if first_chunk or (now - last_emit >= 0.25):
-                            first_chunk = False
-                            last_emit = now
-                            frac = min(1.0, done_bytes / max(1, total_bytes))
-                            pct = min(96, 36 + int(frac * 60))
-                            mb_done = done_bytes / (1024 * 1024)
-                            speed = mb_done / max(0.2, now - started)
-                            emit('progress', pct=pct, text=f'Скачиваю GigaAM-v4 RNN-T… {mb_done:.0f} / {total_mb:.0f} МБ ({speed:.1f} МБ/с)')
-            os.replace(part, dest)
-        except Exception as ex:
-            log_diag('gigaam_file_fail', f'{fname}: {type(ex).__name__}: {str(ex)[:120]}')
-            try:
-                if part.exists():
-                    part.unlink()
-            except OSError:
-                pass
-            raise
-
-
-def _load_gigaam_model(model_id=None):
-    GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
-    import onnx_asr
-    candidates = (model_id,) if model_id else ('gigaam-v4-e2e-rnnt', *GIGAAM_CANDIDATES)
-    last_err = None
-    for cand in candidates:
-        if not cand:
-            continue
-        for use_int8 in (True, False):
-            try:
-                if use_int8:
-                    model = onnx_asr.load_model(cand, path=GIGAAM_DIR, quantization='int8')
-                else:
-                    model = onnx_asr.load_model(cand, path=GIGAAM_DIR)
-                return model, cand
-            except (ValueError, TypeError, FileNotFoundError, RuntimeError) as ex:
-                last_err = ex
-                continue
-    raise Problem('voice_install') from last_err
-
-
-def voice_summary(vault):
-    v = vault.get('voice') or {}
-    giga_ok, giga_model = gigaam_status(vault)
-    return {
-        'groq_connected': bool(v.get('groq_api_key')),
-        'groq_hint': str(v.get('groq_hint') or ''),
-        'gigaam_installed': giga_ok,
-        'gigaam_model': giga_model,
-    }
-
-
-def build_win_input_struct():
-    """Return Win32 INPUT ctypes struct with exact 40-byte x64 / 28-byte x86 layout."""
-    ulong_ptr = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
-
-    class MOUSEINPUT(ctypes.Structure):
-        _fields_ = [
-            ('dx', ctypes.c_long),
-            ('dy', ctypes.c_long),
-            ('mouseData', ctypes.c_ulong),
-            ('dwFlags', ctypes.c_ulong),
-            ('time', ctypes.c_ulong),
-            ('dwExtraInfo', ulong_ptr),
-        ]
-
-    class KEYBDINPUT(ctypes.Structure):
-        _fields_ = [
-            ('wVk', ctypes.c_ushort),
-            ('wScan', ctypes.c_ushort),
-            ('dwFlags', ctypes.c_ulong),
-            ('time', ctypes.c_ulong),
-            ('dwExtraInfo', ulong_ptr),
-        ]
-
-    class HARDWAREINPUT(ctypes.Structure):
-        _fields_ = [
-            ('uMsg', ctypes.c_ulong),
-            ('wParamL', ctypes.c_ushort),
-            ('wParamH', ctypes.c_ushort),
-        ]
-
-    class _INPUT_UNION(ctypes.Union):
-        _fields_ = [
-            ('mi', MOUSEINPUT),
-            ('ki', KEYBDINPUT),
-            ('hi', HARDWAREINPUT),
-        ]
-
-    class INPUT(ctypes.Structure):
-        _fields_ = [
-            ('type', ctypes.c_ulong),
-            ('u', _INPUT_UNION),
-        ]
-
-    return INPUT, KEYBDINPUT
-
-
-def trigger_windows_dictation():
-    """Open built-in Windows 10/11 voice typing (Win+H) via staged SendInput."""
-    if sys.platform != 'win32':
-        raise Problem('voice_unavailable')
-    time.sleep(0.09)
-
-    INPUT, KEYBDINPUT = build_win_input_struct()
-    input_keyboard = 1
-    keyeventf_extended = 0x0001
-    keyeventf_keyup = 0x0002
-    vk_lwin = 0x5B
-    vk_h = 0x48
-
-    def make_key(vk, flags):
-        inp = INPUT()
-        inp.type = input_keyboard
-        inp.u.ki = KEYBDINPUT(vk, 0, flags, 0, 0)
-        return inp
-
-    win_down = (INPUT * 1)(make_key(vk_lwin, keyeventf_extended))
-    h_tap = (INPUT * 2)(make_key(vk_h, 0), make_key(vk_h, keyeventf_keyup))
-    win_up = (INPUT * 1)(make_key(vk_lwin, keyeventf_extended | keyeventf_keyup))
-
-    sent_win_down = ctypes.windll.user32.SendInput(1, win_down, ctypes.sizeof(INPUT))
-    if sent_win_down != 1:
-        raise Problem('voice_unavailable')
-    try:
-        time.sleep(0.025)
-        sent_h = ctypes.windll.user32.SendInput(2, h_tap, ctypes.sizeof(INPUT))
-        if sent_h != 2:
-            raise Problem('voice_unavailable')
-        time.sleep(0.025)
-    finally:
-        sent_win_up = ctypes.windll.user32.SendInput(1, win_up, ctypes.sizeof(INPUT))
-    if sent_win_up != 1:
-        raise Problem('voice_unavailable')
-
-
-def handle_win_dictate():
-    trigger_windows_dictation()
-    emit('dictate_triggered')
-
-
-def handle_voice_config(msg):
-    action = str(msg.get('action') or '').strip()
-    if action == 'connect_groq':
-        api_key = str(msg.get('api_key') or '').strip()
-        if not api_key or len(api_key) > 500 or re.search(r'\s', api_key):
-            raise Problem('auth_key')
-        # Validate live outside the vault mutex so network latency never blocks other tabs.
-        with NET.get(
-            GROQ_API + '/models',
-            headers={'Authorization': 'Bearer ' + api_key},
-            allow_redirects=False,
-            timeout=(6, 10),
-        ) as r:
-            if r.status_code in (401, 403):
-                raise Problem('auth_key')
-            check(r)
-        with locked():
-            vault = load_vault()
-            voice = vault.setdefault('voice', {})
-            voice['groq_api_key'] = api_key
-            voice['groq_hint'] = mask_secret(api_key)
-            save_vault(vault)
-            return emit('voice_ready', voice=voice_summary(vault))
-    if action == 'disconnect_groq':
-        with locked():
-            vault = load_vault()
-            voice = vault.setdefault('voice', {})
-            voice.pop('groq_api_key', None)
-            voice.pop('groq_hint', None)
-            save_vault(vault)
-            return emit('voice_ready', voice=voice_summary(vault))
-    if action == 'install_gigaam':
-        os.environ['HF_HUB_DISABLE_PROGRESS_BARS'] = '1'
-        os.environ['TQDM_DISABLE'] = '1'
-        emit('progress', pct=2, text='Проверяю движок onnx-asr…')
-        try:
-            import onnx_asr  # noqa: F401
-        except ImportError:
-            emit('progress', pct=5, text='Устанавливаю onnx-asr (CPU)…')
-            try:
-                proc = subprocess.Popen(
-                    [
-                        sys.executable, '-m', 'pip', 'install',
-                        '--no-input', '--only-binary=:all:',
-                        '--disable-pip-version-check', '--no-warn-script-location',
-                        'onnx-asr[cpu,hub]',
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding='utf-8',
-                    errors='replace',
-                )
-                deadline = time.monotonic() + 240
-                pct = 5
-                for raw_line in proc.stdout or ():
-                    if time.monotonic() > deadline:
-                        proc.kill()
-                        raise Problem('voice_install')
-                    line = raw_line.strip()
-                    if line.startswith(('Collecting ', 'Downloading ', 'Using cached ')):
-                        pct = min(30, pct + 2)
-                        pkg = line.split()[1].split('>=')[0].split('<')[0].split('==')[0][:28]
-                        emit('progress', pct=pct, text=f'Устанавливаю {pkg}…')
-                    elif line.startswith('Installing collected packages'):
-                        pct = max(pct, 32)
-                        emit('progress', pct=pct, text='Распаковываю зависимости…')
-                rc = proc.wait(timeout=max(5, int(deadline - time.monotonic())))
-                if rc != 0:
-                    log_diag('onnx_asr_pip_failed', f'rc={rc}')
-                    raise Problem('voice_install')
-            except Problem:
-                raise
-            except Exception as ex:
-                log_diag('onnx_asr_pip_error', type(ex).__name__)
-                raise Problem('voice_install') from None
-        GIGAAM_DIR.mkdir(parents=True, exist_ok=True)
-        emit('progress', pct=36, text='Скачиваю GigaAM-v4 RNN-T (INT8)…')
-        try:
-            _download_gigaam_v4_files()
-            emit('progress', pct=97, text='Проверяю модель…')
-            _model, chosen_id = _load_gigaam_model('gigaam-v4-e2e-rnnt')
-            (GIGAAM_DIR / 'ready.json').write_text(json.dumps({'model': chosen_id}, ensure_ascii=False), encoding='utf-8')
-        except Problem:
-            raise
-        except Exception as ex:
-            log_diag('gigaam_install_fail', f'{type(ex).__name__}: {str(ex)[:140]}')
-            raise Problem('voice_install') from None
-        emit('progress', pct=100, text='Готово!')
-        with locked():
-            vault = load_vault()
-            voice = vault.setdefault('voice', {})
-            voice['gigaam_model'] = chosen_id
-            save_vault(vault)
-            return emit('voice_ready', voice=voice_summary(vault), action='install_gigaam')
-    if action == 'remove_gigaam':
-        shutil.rmtree(GIGAAM_DIR, ignore_errors=True)
-        with locked():
-            vault = load_vault()
-            voice = vault.setdefault('voice', {})
-            voice.pop('gigaam_model', None)
-            save_vault(vault)
-            return emit('voice_ready', voice=voice_summary(vault), action='remove_gigaam')
-    raise Problem('request')
-
-
 def handle_status(msg):
     requested = msg.get('provider')
     target = normalize_provider(requested) if requested else None
@@ -1593,15 +1279,14 @@ def handle_status(msg):
                 if is_connected(vault, p):
                     active = p
                     break
-        vs = voice_summary(vault)
         if active:
             try:
                 refresh_catalog(vault, active)
             except Problem as ex:
                 summary = all_summaries(vault)
                 summary[active]['error'] = str(ex)
-                return emit('providers', providers=summary, active=active, voice=vs)
-        emit('providers', providers=all_summaries(vault), active=active or '', voice=vs)
+                return emit('providers', providers=summary, active=active)
+        emit('providers', providers=all_summaries(vault), active=active or '')
 
 
 def handle_login():
@@ -1843,27 +1528,8 @@ def extract_shopping_plan_llm(base_info, excerpt, vault, active_provider, active
         f'Фрагмент страницы:\n{str(excerpt or "")[:1800]}'
     )
     raw_text = ''
-    # 1) Fast path: Groq LLM (~0.5s) if user already connected Groq key
-    groq_key = (vault.get('voice') or {}).get('groq_api_key', '')
-    if groq_key:
-        for gmodel in ('qwen/qwen3.8-27b', 'openai/gpt-oss-20b'):
-            try:
-                with NET.post(
-                    GROQ_API + '/chat/completions',
-                    headers={'Authorization': 'Bearer ' + groq_key},
-                    json={'model': gmodel, 'messages': [{'role': 'user', 'content': prompt}], 'temperature': 0, 'max_tokens': 2200},
-                    allow_redirects=False,
-                    timeout=(6, 12),
-                ) as r:
-                    if r.status_code == 200:
-                        raw_text = str(((r.json().get('choices') or [{}])[0].get('message') or {}).get('content') or '')
-                        if raw_text:
-                            break
-            except requests.RequestException:
-                continue
-
-    # 2) Fallback: active connected provider (non-streaming, fast effort)
-    if not raw_text and active_provider and active_creds:
+    # Active connected provider (non-streaming, fast effort)
+    if active_provider and active_creds:
         try:
             if active_provider == 'openai':
                 raw_text = call_provider_text('openai', active_creds, active_model, '', prompt, effort='low')
@@ -2817,203 +2483,6 @@ def handle_ask(msg):
             raise Problem('tls') from None
 
 
-def handle_transcribe(msg):
-    """Transcribe recorded audio via GigaAM-v4 RNN-T, Groq Whisper, Gemini, or OpenAI."""
-    raw_provider = str(msg.get('provider') or '').strip().lower()
-    if raw_provider not in ('gigaam', 'groq', 'openai', 'gemini'):
-        raise Problem('voice_unavailable')
-    audio_b64 = msg.get('audio_b64')
-    mime = str(msg.get('mime') or 'audio/webm').split(';')[0].strip()
-    if not isinstance(audio_b64, str) or not audio_b64:
-        raise Problem('request')
-    try:
-        raw = base64.b64decode(audio_b64, validate=True)
-    except Exception:
-        raise Problem('request') from None
-    if not raw or len(raw) > 1_200_000:
-        raise Problem('size')
-
-    if raw_provider == 'gigaam':
-        with locked():
-            vault = load_vault()
-            giga_ok, saved_model = gigaam_status(vault)
-        if not giga_ok:
-            raise Problem('voice_unavailable')
-        tmp_path = ''
-        try:
-            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tf:
-                tf.write(raw)
-                tmp_path = tf.name
-            model, _chosen = _load_gigaam_model(saved_model or None)
-            res = model.recognize(tmp_path)
-            if isinstance(res, list):
-                text = ' '.join(str(x).strip() for x in res if str(x).strip()).strip()
-            else:
-                text = str(res or '').strip()
-        except Problem:
-            raise
-        except Exception as ex:
-            log_diag('gigaam_transcribe_failed', type(ex).__name__)
-            raise Problem('voice_unavailable') from None
-        finally:
-            if tmp_path:
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-        return emit('transcript', text=text, provider='gigaam')
-
-    if raw_provider == 'groq':
-        with locked():
-            vault = load_vault()
-            groq_key = (vault.get('voice') or {}).get('groq_api_key', '')
-        if not groq_key:
-            raise Problem('auth_key')
-        ext = 'ogg' if 'ogg' in mime else ('mp4' if 'mp4' in mime else ('wav' if 'wav' in mime else 'webm'))
-        with NET.post(
-            GROQ_API + '/audio/transcriptions',
-            headers={'Authorization': 'Bearer ' + groq_key},
-            files={'file': (f'voice.{ext}', raw, mime)},
-            data={'model': 'whisper-large-v3-turbo', 'response_format': 'json', 'temperature': '0'},
-            allow_redirects=False,
-            timeout=(12, 60),
-        ) as r:
-            if r.status_code != 200:
-                log_diag('groq_transcribe_failed', f'status={r.status_code}_mime={mime}_bytes={len(raw)}')
-            if r.status_code in (401, 403):
-                raise Problem('auth_key')
-            check(r)
-            text = str(r.json().get('text') or '').strip()
-        return emit('transcript', text=text, provider='groq')
-
-    provider = normalize_provider(raw_provider)
-    if provider not in ('openai', 'gemini'):
-        raise Problem('voice_unavailable')
-
-    with locked():
-        vault = load_vault()
-        entry = vault['providers'][provider]
-        if not is_connected(vault, provider):
-            raise Problem('voice_unavailable')
-        if provider == 'openai':
-            entry = ensure_openai_token(vault)
-        creds = dict(entry)
-
-    if provider == 'openai':
-        headers = access(creds)
-        models_list = creds.get('models') or []
-        req_model = str(msg.get('model') or '').strip()
-        chosen = None
-        if req_model and re.match(r'^[A-Za-z0-9._-]+$', req_model):
-            chosen = next((m for m in models_list if isinstance(m, dict) and m.get('id') == req_model), None)
-            chosen_id = req_model
-        else:
-            chosen = next((m for m in models_list if isinstance(m, dict) and m.get('id')), None)
-            chosen_id = str(chosen.get('id')) if chosen else 'gpt-6.3-astra'
-
-        # 1) Prefer Responses API with inline base64 input_audio (works on ChatGPT subscription OAuth tokens)
-        resp_body = {
-            'model': chosen_id,
-            'store': False,
-            'input': [{
-                'role': 'user',
-                'content': [
-                    {'type': 'input_audio', 'audio_url': f'data:{mime};base64,{audio_b64}'},
-                    {'type': 'input_text', 'text': 'Транскрибируй эту голосовую запись точно на языке оригинала. Верни только распознанный текст без кавычек и комментариев.'},
-                ],
-            }],
-        }
-        levels = (chosen or {}).get('levels') or []
-        if levels:
-            for fast_eff in ('none', 'minimal', 'low'):
-                if fast_eff in levels:
-                    resp_body['reasoning'] = {'effort': fast_eff}
-                    break
-
-        resp_status = 0
-        try:
-            with NET.post(
-                API + '/responses',
-                json=resp_body,
-                headers=headers,
-                allow_redirects=False,
-                timeout=(12, 60),
-            ) as r:
-                resp_status = r.status_code
-                if r.status_code == 200:
-                    data = r.json()
-                    text = str(data.get('output_text') or '').strip()
-                    if not text:
-                        parts = []
-                        for item in data.get('output') or []:
-                            for part in (item.get('content') or []) if isinstance(item, dict) else []:
-                                if isinstance(part, dict) and part.get('type') in ('output_text', 'text') and part.get('text'):
-                                    parts.append(str(part['text']))
-                        text = ' '.join(parts).strip()
-                    if text:
-                        return emit('transcript', text=text, provider='openai')
-        except requests.RequestException:
-            resp_status = -1
-
-        # 2) Fallback to dedicated /audio/transcriptions endpoint
-        ext = 'ogg' if 'ogg' in mime else ('mp4' if 'mp4' in mime else 'webm')
-        audio_status = 0
-        for model_name in ('gpt-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'):
-            try:
-                with NET.post(
-                    API + '/audio/transcriptions',
-                    headers=headers,
-                    files={'file': (f'voice.{ext}', raw, mime)},
-                    data={'model': model_name, 'language': 'ru'},
-                    allow_redirects=False,
-                    timeout=(12, 60),
-                ) as r:
-                    audio_status = r.status_code
-                    if r.status_code == 200:
-                        text = str(r.json().get('text') or '').strip()
-                        if text:
-                            return emit('transcript', text=text, provider='openai')
-                    if r.status_code in (401, 403):
-                        break
-                    if r.status_code in (400, 404):
-                        continue
-                    check(r)
-            except requests.RequestException:
-                audio_status = -1
-                break
-        log_diag('transcribe_openai_failed', f'responses={resp_status}_audio={audio_status}')
-        raise Problem('voice_unavailable')
-
-    # Gemini inlineData audio transcription
-    url = f'{GEMINI_API}/models/gemini-2.5-flash:generateContent'
-    body = {
-        'contents': [{
-            'role': 'user',
-            'parts': [
-                {'inlineData': {'mimeType': mime, 'data': audio_b64}},
-                {'text': 'Транскрибируй это аудио максимально точно на языке оригинала. Верни только текст без кавычек и пояснений.'},
-            ],
-        }]
-    }
-    with NET.post(
-        url,
-        json=body,
-        headers={'x-goog-api-key': creds['api_key'], 'Content-Type': 'application/json'},
-        allow_redirects=False,
-        timeout=(12, 60),
-    ) as r:
-        if r.status_code in (401, 403):
-            raise Problem('voice_unavailable')
-        check(r)
-        data = r.json()
-    text_parts = []
-    for cand in data.get('candidates') or []:
-        for part in (cand.get('content') or {}).get('parts') or []:
-            if part.get('text'):
-                text_parts.append(part['text'])
-    return emit('transcript', text=' '.join(text_parts).strip(), provider='gemini')
-
-
 AGENT_ACTIONS = ('highlight', 'click', 'type', 'select', 'scroll', 'navigate', 'open_tabs', 'back', 'done')
 
 
@@ -3419,12 +2888,6 @@ def handle(msg):
         return handle_ask(msg)
     if op == 'agent_step':
         return handle_agent_step(msg)
-    if op == 'transcribe':
-        return handle_transcribe(msg)
-    if op == 'win_dictate':
-        return handle_win_dictate()
-    if op == 'voice_config':
-        return handle_voice_config(msg)
     raise Problem('request')
 
 
@@ -3456,13 +2919,7 @@ def main():
         if size > MAX_PAYLOAD:
             raise Problem('size')
         msg = json.loads(read_exact(size))
-        # On Windows, blocking ReadFile on stdin in a background thread deadlocks numpy/onnxruntime .pyd DllMain init.
-        needs_onnx = (
-            msg.get('op') == 'voice_config'
-            or (msg.get('op') == 'transcribe' and str(msg.get('provider') or '').lower() == 'gigaam')
-        )
-        if not needs_onnx:
-            threading.Thread(target=stop_on_disconnect, daemon=True).start()
+        threading.Thread(target=stop_on_disconnect, daemon=True).start()
         handle(msg)
     except Problem as ex:
         emit('error', code=str(ex))

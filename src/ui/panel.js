@@ -70,10 +70,35 @@ const mpHiddenInfo = $('#mpHiddenInfo');
 let source = null;
 let hostKind = 'overlay'; // 'sidepanel' | 'overlay' | 'window'
 let displayMode = 'sidepanel';
-let voiceState = { groq_connected: false, groq_hint: '', gigaam_installed: false, gigaam_model: '' };
+const BUILTIN_ASR_FILE = 'en-ru-uk.tzf';
+const ASR_PACKS = [
+  { file: 'en-ru-uk.tzf', name: 'Русский, Английский, Украинский', mb: 31.9, builtin: true, langs: [['ru', 'Русский'], ['en', 'English'], ['uk', 'Українська']] },
+  { file: 'zh.tzf', name: 'Китайский (упр. / трад.)', mb: 35.5, builtin: false, langs: [['zh-Hans', '中文 (简体)'], ['zh-Hant', '中文 (繁體)']] },
+  { file: 'fr-de.tzf', name: 'Французский, Немецкий', mb: 30.8, builtin: false, langs: [['fr', 'Français'], ['de', 'Deutsch']] },
+  { file: 'en-es-it-pt.tzf', name: 'Испанский, Итальянский, Португальский', mb: 30.7, builtin: false, langs: [['es', 'Español'], ['it', 'Italiano'], ['pt', 'Português']] },
+  { file: 'ja.tzf', name: 'Японский', mb: 37.0, builtin: false, langs: [['ja', '日本語']] },
+  { file: 'ko.tzf', name: 'Корейский', mb: 36.0, builtin: false, langs: [['ko', '한국어']] },
+  { file: 'tr-az.tzf', name: 'Турецкий, Азербайджанский', mb: 29.9, builtin: false, langs: [['tr', 'Türkçe'], ['az', 'Azərbaycan']] },
+  { file: 'pl-cs-sk.tzf', name: 'Польский, Чешский, Словацкий', mb: 30.3, builtin: false, langs: [['pl', 'Polski'], ['cs', 'Čeština'], ['sk', 'Slovenčina']] },
+  { file: 'kk-ky.tzf', name: 'Казахский, Киргизский', mb: 36.0, builtin: false, langs: [['kk', 'Қазақша'], ['ky', 'Кыргызча']] },
+  { file: 'ar.tzf', name: 'Арабский', mb: 29.8, builtin: false, langs: [['ar', 'العربية']] },
+  { file: 'nl-sv-no-da-is-af.tzf', name: 'Нидерл., Швед., Норв., Датск., Исл., Афр.', mb: 36.5, builtin: false, langs: [['nl', 'Nederlands'], ['sv', 'Svenska'], ['no-Bokmål', 'Norsk'], ['da', 'Dansk']] },
+  { file: 'bg-sr-hr-bs-sl-mk.tzf', name: 'Южнославянские (BG, SR, HR, BS, SL, MK)', mb: 35.1, builtin: false, langs: [['bg', 'Български'], ['sr', 'Српски'], ['hr', 'Hrvatski'], ['sl', 'Slovenščina']] },
+  { file: 'hi-mr-ur.tzf', name: 'Хинди, Маратхи, Урду', mb: 30.4, builtin: false, langs: [['hi', 'हिन्दी'], ['mr', 'मराठी'], ['ur', 'اردو']] },
+  { file: 'uz.tzf', name: 'Узбекский', mb: 32.6, builtin: false, langs: [['uz-Latn', 'Oʻzbekcha'], ['uz-Cyrl', 'Ўзбекча']] },
+  { file: 'be.tzf', name: 'Белорусский', mb: 35.1, builtin: false, langs: [['be', 'Беларуская']] },
+];
+
 let wire = null;
-let voiceInstallWire = null;
-let voiceInstalling = false;
+let asrWorker = null;
+let asrReady = false;
+let asrInitPromise = null;
+let asrInitWaiters = [];
+let asrLang = 'auto';
+let installedAsrPacks = new Set([BUILTIN_ASR_FILE]);
+let asrDownloadingFile = '';
+let asrLiveActive = false;
+let voiceBasePrefix = '';
 let busy = '';
 let lastOp = '';
 let statusSynced = false;
@@ -90,7 +115,6 @@ let pageContext = null;
 let attached = true;
 let attachByDefault = true;
 let autoSend = true;
-let voiceProvider = 'auto'; // 'auto' | 'groq' | 'gemini' | 'windows'
 let nextAskShopping = false;
 let agentMode = false;
 let agentHighlight = true;
@@ -127,20 +151,17 @@ let lastUserPrompt = '';
 let tickTimer = 0;
 let sendIconMode = '';
 let recognition = null;
-let mediaRecorder = null;
 let mediaStream = null;
-let audioChunks = [];
 let recording = false;
 let voicePreparing = false;
+let voiceFinalizing = false;
 let voiceAutoSubmit = false;
 let pcmCtx = null;
 let pcmSource = null;
 let pcmNode = null;
 let pcmGain = null;
-let pcmChunks = [];
-let pcmSampleRate = 48000;
+let pcmFallbackProc = null;
 let stopTailTimer = 0;
-let winDictateTimer = 0;
 let attachedImages = []; // max 4: { id, mime, data, dataUrl }
 let attachedFiles = [];  // max 3: { id, name, mime, data, text, sizeLabel }
 let cachedTabs = [];
@@ -172,7 +193,7 @@ $('#mpConnectBack').append(searchIcon('back', 16));
 $('#refreshModelsBtn').append(searchIcon('refresh', 15));
 $$('.miIcon[data-icon]').forEach(node => node.append(searchIcon(node.dataset.icon, 16)));
 $$('.providerCard[data-card]').forEach(card => card.querySelector('.cardIcon')?.append(providerIcon(card.dataset.card, 17)));
-$('#groqCardIcon')?.append(searchIcon('mic', 16));
+$('#asrCardIcon')?.append(searchIcon('mic', 16));
 
 function setSendIcon(mode) {
   if (sendIconMode === mode) return;
@@ -430,7 +451,7 @@ function setSettingsTab(tab) {
     if (pane) pane.hidden = name !== settingsTab;
   }
   if (settingsTab === 'models') renderModelsManager();
-  else if (settingsTab === 'voice') renderVoiceOptions();
+  else if (settingsTab === 'voice') renderAsrSettings();
   else if (settingsTab === 'general') syncGeneralTab();
 }
 
@@ -671,166 +692,161 @@ function applyModelsPreset(preset) {
   if (!modelPopover.hidden && !mpModelsPage.hidden) renderModelsList();
 }
 
-function setGigaamFeedback(text = '', kind = '') {
-  const box = $('#gigaamFeedback');
+function setAsrFeedback(text = '', kind = '') {
+  const box = $('#asrFeedback');
   if (!box) return;
   box.textContent = text;
   box.hidden = !text;
   box.className = 'cardFeedback' + (kind ? ' ' + kind : '');
 }
 
-function setGigaamProgress(active, pct = 0, label = '') {
-  const wrap = $('#gigaamProgressWrap');
+function setAsrProgress(active, pct = 0, label = '') {
+  const wrap = $('#asrProgressWrap');
   if (!wrap) return;
   wrap.hidden = !active;
   if (!active) return;
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-  const fill = $('#gigaamProgressFill');
-  const pctEl = $('#gigaamProgressPct');
-  const bar = $('#gigaamProgressBar');
-  const lbl = $('#gigaamProgressLabel');
+  const fill = $('#asrProgressFill');
+  const pctEl = $('#asrProgressPct');
+  const bar = $('#asrProgressBar');
+  const lbl = $('#asrProgressLabel');
   if (fill) fill.style.width = p + '%';
   if (pctEl) pctEl.textContent = p + '%';
   if (bar) bar.setAttribute('aria-valuenow', String(p));
   if (lbl && label) lbl.textContent = label;
 }
 
-function updateGigaamUi() {
-  const ok = !!voiceState.gigaam_installed;
-  const pill = $('#state-gigaam');
-  if (pill) { pill.textContent = ok ? 'Скачана' : (voiceInstalling ? 'Загрузка…' : 'Не скачана'); pill.classList.toggle('ok', ok); }
-  const hint = $('#hint-gigaam');
-  if (hint) {
-    hint.textContent = ok
-      ? `Офлайн-модель активна (${voiceState.gigaam_model || 'gigaam-v4-e2e-rnnt'}). Работает локально на CPU без ключей (RU/EN).`
-      : 'Локальная офлайн-модель от Сбера (INT8, ~200 МБ). Точное распознавание RU + EN с пунктуацией без API-ключей.';
+function buildAvailableAsrPacksMap() {
+  const map = {};
+  for (const pack of ASR_PACKS) {
+    if (!pack.builtin && !installedAsrPacks.has(pack.file)) continue;
+    for (const [code] of pack.langs) {
+      const base = code.split('-')[0].toLowerCase();
+      if (!map[base]) map[base] = { file: pack.file, code };
+    }
   }
-  const inst = $('#actions-gigaam-install');
-  if (inst) inst.hidden = ok;
-  const ready = $('#actions-gigaam-ready');
-  if (ready) ready.hidden = !ok;
-  const btn = $('#btn-gigaam-install');
-  if (btn && !voiceInstalling) { btn.disabled = false; btn.textContent = 'Скачать модель (~200 МБ)'; }
+  return map;
 }
 
-function runGigaamTask(action) {
-  if (voiceInstalling) return;
-  voiceInstalling = true;
-  const installBtn = $('#btn-gigaam-install');
-  const removeBtn = $('#btn-gigaam-remove');
-  if (action === 'install_gigaam') {
-    if (installBtn) { installBtn.disabled = true; installBtn.textContent = 'Скачиваю…'; }
-    setGigaamFeedback('');
-    setGigaamProgress(true, 2, 'Проверяю движок onnx-asr…');
-    updateGigaamUi();
+function resolveAsrStartTarget() {
+  const avail = buildAvailableAsrPacksMap();
+  if (asrLang === 'auto') {
+    const startBase = avail.ru ? 'ru' : (avail.en ? 'en' : Object.keys(avail)[0] || 'ru');
+    const chosen = avail[startBase] || { file: BUILTIN_ASR_FILE, code: 'ru' };
+    return { mode: 'auto', file: chosen.file, lang: chosen.code, availablePacks: avail };
+  }
+  for (const pack of ASR_PACKS) {
+    if (!pack.builtin && !installedAsrPacks.has(pack.file)) continue;
+    const found = pack.langs.find(([code]) => code === asrLang);
+    if (found) return { mode: 'manual', file: pack.file, lang: found[0], availablePacks: avail };
+  }
+  return { mode: 'auto', file: BUILTIN_ASR_FILE, lang: 'ru', availablePacks: avail };
+}
+
+function renderAsrSettings() {
+  const sel = $('#asrLangSelect');
+  if (sel) {
+    sel.replaceChildren();
+    const autoOpt = document.createElement('option');
+    autoOpt.value = 'auto';
+    autoOpt.textContent = 'Авто (RU / EN / UK + скачанные)';
+    sel.append(autoOpt);
+    for (const pack of ASR_PACKS) {
+      if (!pack.builtin && !installedAsrPacks.has(pack.file)) continue;
+      for (const [code, label] of pack.langs) {
+        const opt = document.createElement('option');
+        opt.value = code;
+        opt.textContent = label;
+        sel.append(opt);
+      }
+    }
+    const hasCur = [...sel.options].some(o => o.value === asrLang);
+    if (!hasCur) asrLang = 'auto';
+    sel.value = asrLang;
+  }
+
+  const list = $('#asrPacksList');
+  if (!list) return;
+  list.replaceChildren();
+  for (const pack of ASR_PACKS) {
+    const installed = pack.builtin || installedAsrPacks.has(pack.file);
+    const downloading = asrDownloadingFile === pack.file;
+    const card = el('div', 'asrPackCard');
+    const head = el('div', 'asrPackHead');
+    head.append(el('span', 'asrPackTitle', pack.name));
+    head.append(el('span', 'asrPackSub', pack.builtin ? `Встроен · ${pack.mb.toFixed(1)} МБ` : `${pack.mb.toFixed(1)} МБ · ${installed ? 'скачан в браузер' : 'по запросу'}`));
+    const actions = el('div', 'asrPackActions');
+    if (pack.builtin) {
+      actions.append(el('span', 'statePill ok', 'Встроен'));
+    } else if (installed) {
+      actions.append(el('span', 'statePill ok', 'Готов'));
+      const delBtn = el('button', 'ghostBtn danger asrPackBtn m3-layer', 'Удалить');
+      delBtn.type = 'button';
+      delBtn.disabled = !!asrDownloadingFile;
+      delBtn.addEventListener('click', () => removeAsrPack(pack.file));
+      actions.append(delBtn);
+    } else {
+      const dlBtn = el('button', 'primaryBtn asrPackBtn m3-layer', downloading ? 'Скачиваю…' : 'Скачать');
+      dlBtn.type = 'button';
+      dlBtn.disabled = !!asrDownloadingFile;
+      dlBtn.addEventListener('click', () => downloadAsrPack(pack));
+      actions.append(dlBtn);
+    }
+    card.append(head, actions);
+    list.append(card);
+  }
+}
+
+async function refreshAsrPacks() {
+  const res = await sendRuntimeAsync({ type: 'glint-asr-list' });
+  const next = new Set([BUILTIN_ASR_FILE]);
+  if (res?.ok && Array.isArray(res.packs)) {
+    for (const f of res.packs) if (typeof f === 'string' && f) next.add(f);
+  }
+  installedAsrPacks = next;
+  if (currentView === 'settings' && settingsTab === 'voice') renderAsrSettings();
+}
+
+async function downloadAsrPack(pack) {
+  if (asrDownloadingFile) return;
+  asrDownloadingFile = pack.file;
+  setAsrFeedback('');
+  setAsrProgress(true, 2, `Скачиваю ${pack.name}…`);
+  renderAsrSettings();
+  const res = await sendRuntimeAsync({ type: 'glint-asr-download', file: pack.file });
+  asrDownloadingFile = '';
+  setAsrProgress(false);
+  if (res?.ok) {
+    const next = new Set([BUILTIN_ASR_FILE]);
+    for (const f of res.packs || []) if (typeof f === 'string' && f) next.add(f);
+    installedAsrPacks = next;
+    setAsrFeedback(`Пакет «${pack.name}» готов.`, 'ok');
+    if (asrWorker && asrReady) asrWorker.postMessage({ type: 'preload', file: pack.file });
   } else {
-    if (removeBtn) removeBtn.disabled = true;
-    setGigaamFeedback('Удаляю модель…');
+    setAsrFeedback(res?.error || 'Не удалось скачать языковой пакет.', 'error');
   }
-  let finished = false;
-  const done = () => {
-    finished = true;
-    const old = voiceInstallWire;
-    voiceInstallWire = null;
-    try { old?.disconnect(); } catch {}
-    voiceInstalling = false;
-    if (removeBtn) removeBtn.disabled = false;
-    setGigaamProgress(false);
-    updateGigaamUi();
-  };
-  try {
-    const port = chrome.runtime.connectNative(HOST);
-    voiceInstallWire = port;
-    port.onDisconnect.addListener(() => {
-      void chrome.runtime.lastError;
-      if (voiceInstallWire === port) voiceInstallWire = null;
-      if (!finished) {
-        done();
-        setGigaamFeedback(REASONS.voice_install, 'error');
-      }
-    });
-    port.onMessage.addListener(msg => {
-      if (voiceInstallWire !== port || !msg) return;
-      if (msg.type === 'progress' || msg.type === 'stage') {
-        if (action === 'install_gigaam') {
-          setGigaamProgress(true, msg.pct ?? 10, msg.text || 'Загрузка…');
-        }
-        return;
-      }
-      if (msg.type === 'voice_ready') {
-        done();
-        applyProvidersPayload({ voice: msg.voice });
-        if (msg.action === 'install_gigaam' && msg.voice?.gigaam_installed) {
-          voiceProvider = 'gigaam';
-          chrome.storage.local.set({ voiceProvider }).catch(() => {});
-          setGigaamFeedback('GigaAM-v4 RNN-T готова и выбрана по умолчанию.', 'ok');
-        } else if (msg.action === 'remove_gigaam') {
-          if (voiceProvider === 'gigaam') {
-            voiceProvider = 'auto';
-            chrome.storage.local.set({ voiceProvider }).catch(() => {});
-          }
-          setGigaamFeedback('Модель удалена с диска.', '');
-        }
-        updateGigaamUi();
-        updateGroqUi();
-        if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
-        syncControls();
-        return;
-      }
-      if (msg.type === 'error') {
-        done();
-        setGigaamFeedback(REASONS[msg.code] || REASONS.voice_install, 'error');
-      }
-    });
-    port.postMessage({ op: 'voice_config', action });
-  } catch {
-    done();
-    setGigaamFeedback(REASONS.voice_install, 'error');
-  }
+  renderAsrSettings();
 }
 
-function updateGroqUi() {
-  const ok = !!voiceState.groq_connected;
-  const pill = $('#state-groq');
-  if (pill) { pill.textContent = ok ? 'Подключён' : 'Не подключён'; pill.classList.toggle('ok', ok); }
-  const hint = $('#hint-groq');
-  if (hint) hint.textContent = ok ? `Ключ: ${voiceState.groq_hint || 'активен'} · whisper-large-v3-turbo.` : 'Бесплатный быстрый Whisper (whisper-large-v3-turbo). Ключ шифруется в Windows DPAPI.';
-  const form = $('#form-groq');
-  if (form) form.hidden = ok;
-  const conn = $('#connected-groq');
-  if (conn) conn.hidden = !ok;
-}
-
-function renderVoiceOptions() {
-  const wrap = $('#voiceOptions');
-  wrap.replaceChildren();
-  const defs = [
-    ['auto', 'Авто', 'GigaAM-v4 → Groq → Диктовка Windows', true, 'Авто'],
-    ['gigaam', 'GigaAM-v4 RNN-T (офлайн)', 'Локально на ПК · точный RU/EN + пунктуация', !!voiceState.gigaam_installed, voiceState.gigaam_installed ? 'Скачана' : 'Не скачана'],
-    ['groq', 'Groq Whisper', 'whisper-large-v3-turbo · автоязык RU/EN без окон Windows', !!voiceState.groq_connected, voiceState.groq_connected ? 'Подключён' : 'Нет ключа'],
-    ['gemini', 'Gemini 2.5 Flash', 'Скоро появится.', !DISABLED_PROVIDERS.has('gemini') && !!providersState.gemini?.connected, DISABLED_PROVIDERS.has('gemini') ? 'Скоро' : (providersState.gemini?.connected ? 'Подключён' : 'Нет ключа')],
-    ['windows', 'Диктовка Windows (Win+H)', 'Без ключей, но язык = текущая раскладка ПК; закрывается на ×', true, 'Встроен'],
-  ];
-  for (const [id, title, sub, enabled, badge] of defs) {
-    const btn = el('button', 'voiceOptionCard m3-layer' + (voiceProvider === id ? ' active' : ''));
-    btn.type = 'button';
-    btn.disabled = !enabled;
-    btn.setAttribute('role', 'radio');
-    btn.setAttribute('aria-checked', String(voiceProvider === id));
-    const txt = el('span', 'voiceOptText');
-    txt.append(el('span', 'voiceOptTitle', title), el('span', 'voiceOptSub', sub));
-    const pill = el('span', 'statePill' + (enabled && (id === 'gigaam' || id === 'gemini' || id === 'groq' || id === 'windows') ? ' ok' : ''), badge);
-    btn.append(txt, pill);
-    btn.addEventListener('click', () => {
-      if (!enabled) return;
-      voiceProvider = id;
-      chrome.storage.local.set({ voiceProvider }).catch(() => {});
-      renderVoiceOptions();
-    });
-    wrap.append(btn);
+async function removeAsrPack(file) {
+  if (asrDownloadingFile) return;
+  setAsrFeedback('');
+  const res = await sendRuntimeAsync({ type: 'glint-asr-remove', file });
+  if (res?.ok) {
+    const next = new Set([BUILTIN_ASR_FILE]);
+    for (const f of res.packs || []) if (typeof f === 'string' && f) next.add(f);
+    installedAsrPacks = next;
+    if (asrWorker) asrWorker.postMessage({ type: 'unload', file });
+    const avail = buildAvailableAsrPacksMap();
+    if (asrLang !== 'auto' && !avail[asrLang.split('-')[0].toLowerCase()]) {
+      asrLang = 'auto';
+      chrome.storage.local.set({ asrLang }).catch(() => {});
+    }
+    setAsrFeedback('Пакет удалён из браузера.', '');
+  } else {
+    setAsrFeedback(res?.error || 'Не удалось удалить пакет.', 'error');
   }
-  updateGigaamUi();
-  updateGroqUi();
+  renderAsrSettings();
 }
 
 function openEffortSubmenu(provider, model) {
@@ -951,7 +967,7 @@ function updateProviderUi() {
   updateModelPill();
   renderGreetingAndSuggestions();
   if (currentView === 'settings' && settingsTab === 'models') renderModelsManager();
-  if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
+  if (currentView === 'settings' && settingsTab === 'voice') renderAsrSettings();
 }
 
 function setStatus(active = false, text = '') {
@@ -1225,7 +1241,7 @@ function syncControls() {
   sendBtn.classList.toggle('voiceSendReady', voiceReadyToSend);
   sendBtn.title = generating ? 'Остановить' : (voiceReadyToSend ? 'Остановить запись и отправить' : 'Отправить');
   setSendIcon(generating ? 'stop' : 'send');
-  voiceBtn.classList.toggle('transcribing', busy === 'transcribe');
+  voiceBtn.classList.toggle('transcribing', voiceFinalizing);
   $('#refreshModelsBtn').disabled = !!busy || !st.connected;
   if (lastRetryBtn) lastRetryBtn.disabled = !canSend;
   $$('.quickChip').forEach(b => { b.disabled = !canSend; });
@@ -1501,14 +1517,6 @@ function finishDraft(complete, usage, elapsedMs) {
     threadEl.append(chips);
     lastChips = chips;
   }
-}
-
-function setGroqFeedback(text = '', kind = '') {
-  const box = $('#groqFeedback');
-  if (!box) return;
-  box.textContent = text;
-  box.hidden = !text;
-  box.className = 'cardFeedback' + (kind ? ' ' + kind : '');
 }
 
 function safeCardUrl(url) {
@@ -2180,8 +2188,7 @@ const REASONS = {
   login: 'Требуется повторный вход в ChatGPT.',
   auth_key: 'Неверный API-ключ или Authorization Key. Проверь настройки.',
   tls: 'Ошибка TLS-сертификата GigaChat. Включи обход проверки НУЦ в настройках GigaChat.',
-  voice_unavailable: 'Не удалось запустить голосовой ввод. Проверь микрофон или выбери другой источник в настройках голоса.',
-  voice_install: 'Не удалось скачать или установить GigaAM-v4. Проверь интернет и попробуй снова.',
+  voice_unavailable: 'Не удалось запустить голосовой ввод TinyASR. Проверь доступ к микрофону и перезагрузи панель.',
   cancelled: 'Вход отменён.',
   expired: 'Время ожидания входа истекло.',
   busy: 'В другой панели уже идёт подключение.',
@@ -2203,36 +2210,25 @@ const REASONS = {
 };
 
 function fail(code) {
-  const isVoiceAuth = code === 'auth_key' && (lastOp === 'transcribe' || lastOp === 'voice_config');
-  const text = isVoiceAuth
-    ? 'Ключ Groq Whisper недействителен или не сохранён. Введи ключ gsk_… в Настройках → Голос.'
-    : (REASONS[code] || REASONS.internal);
-  if (lastOp === 'voice_config') {
-    const gb = $('#btn-groq-connect');
-    if (gb) { gb.disabled = false; gb.textContent = 'Подключить'; }
-    const gigaBtn = $('#btn-gigaam-install');
-    if (gigaBtn) { gigaBtn.disabled = false; gigaBtn.textContent = 'Скачать модель (~200 МБ)'; }
-    if (code === 'voice_install') setGigaamFeedback(text, 'error');
-    else setGroqFeedback(text, 'error');
-  }
+  const text = REASONS[code] || REASONS.internal;
   busy = '';
   voiceAutoSubmit = false;
+  voiceFinalizing = false;
   inputEl.hidden = false;
   composerWave.hidden = true;
-  stopWinDictateVisual();
+  resetVoiceButtonVisual();
   finishDraft(false);
   const actions = [];
   const st = getCurrentProviderState();
-  if (isVoiceAuth) actions.push(['Голос', () => setView('settings', 'voice'), 'mic', true]);
-  else if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings', 'providers'), 'sliders', true]);
+  if (code === 'auth_key' || code === 'tls') actions.push(['Настройки', () => setView('settings', 'providers'), 'sliders', true]);
   if (code === 'voice_unavailable') {
     actions.push(['Голос', () => setView('settings', 'voice'), 'mic', true]);
-  } else if (!isVoiceAuth && st.connected && pending) {
+  } else if (st.connected && pending) {
     actions.push(['Повторить', lastOp === 'agent_step' ? runAgentLoop : ask, 'retry', !actions.length]);
     actions.push(['Изменить', () => { inputEl.value = pending; pending = ''; problemEl.hidden = true; resizeInput(); syncControls(); inputEl.focus(); }, 'edit', false]);
-  } else if (!isVoiceAuth && code === 'login') {
+  } else if (code === 'login') {
     actions.push(['Войти в ChatGPT', () => run('login', { provider: 'openai' }), 'openai', true]);
-  } else if (!isVoiceAuth) {
+  } else {
     actions.push(['Обновить', () => run('status', { provider: activeProvider }), 'refresh', !actions.length]);
   }
   notice(code === 'stopped' ? 'Остановлено' : 'Не удалось продолжить', text, actions);
@@ -2242,14 +2238,6 @@ function disconnect() { const old = wire; wire = null; old?.disconnect(); }
 function stop() { agentAborted = true; disconnect(); fail('stopped'); }
 
 function applyProvidersPayload(payload) {
-  if (payload?.voice && typeof payload.voice === 'object') {
-    voiceState = {
-      groq_connected: !!payload.voice.groq_connected,
-      groq_hint: payload.voice.groq_hint || '',
-      gigaam_installed: !!payload.voice.gigaam_installed,
-      gigaam_model: payload.voice.gigaam_model || '',
-    };
-  }
   if (!payload?.providers) return;
   providersState = { ...providersState, ...payload.providers };
   // Cache ONLY non-secret UI snapshot for instant zero-flicker first paint (never tokens/keys/connection nonces).
@@ -2264,7 +2252,7 @@ function applyProvidersPayload(payload) {
       insecure_tls: !!st.insecure_tls,
     };
   }
-  chrome.storage.local.set({ providersCache: snapshot, voiceCache: voiceState }).catch(() => {});
+  chrome.storage.local.set({ providersCache: snapshot }).catch(() => {});
 }
 
 async function onProvidersReady(msg, op) {
@@ -2308,18 +2296,10 @@ function run(op, data = {}) {
   problemEl.hidden = true;
   syncControls();
   if (op !== 'status') {
-    if (op === 'transcribe') {
-      inputEl.hidden = true;
-      composerWave.hidden = false;
-      setStatus(false);
-    } else if (op === 'win_dictate') {
-      setStatus(false);
-    } else {
-      inputEl.hidden = false;
-      composerWave.hidden = true;
-      setStatus(true, '');
-      if (op === 'ask') scrollBottom();
-    }
+    inputEl.hidden = false;
+    composerWave.hidden = true;
+    setStatus(true, '');
+    if (op === 'ask') scrollBottom();
   }
 
   try {
@@ -2336,8 +2316,7 @@ function run(op, data = {}) {
     port.onMessage.addListener(msg => {
       if (wire !== port) return;
       if (msg.type === 'stage') {
-        if (op === 'voice_config' && msg.text) setGigaamFeedback(msg.text);
-        else setStatus(true, '');
+        setStatus(true, '');
         return;
       }
       if (msg.type === 'cards' && draft?.cardsHost) {
@@ -2370,59 +2349,6 @@ function run(op, data = {}) {
       setStatus();
       inputEl.hidden = false;
       composerWave.hidden = true;
-      if (msg.type === 'dictate_triggered') {
-        syncControls();
-        return;
-      }
-      if (msg.type === 'voice_ready') {
-        const gb = $('#btn-groq-connect');
-        if (gb) { gb.disabled = false; gb.textContent = 'Подключить'; }
-        const gigaBtn = $('#btn-gigaam-install');
-        if (gigaBtn) { gigaBtn.disabled = false; gigaBtn.textContent = 'Скачать модель (~200 МБ)'; }
-        applyProvidersPayload({ voice: msg.voice });
-        if (msg.action === 'install_gigaam' && msg.voice?.gigaam_installed) {
-          voiceProvider = 'gigaam';
-          chrome.storage.local.set({ voiceProvider }).catch(() => {});
-          setGigaamFeedback('GigaAM-v4 RNN-T готова и выбрана по умолчанию.', 'ok');
-        } else if (msg.action === 'remove_gigaam') {
-          if (voiceProvider === 'gigaam') {
-            voiceProvider = 'auto';
-            chrome.storage.local.set({ voiceProvider }).catch(() => {});
-          }
-          setGigaamFeedback('Модель удалена с диска.', '');
-        } else {
-          if (msg.voice?.groq_connected && voiceProvider !== 'groq') {
-            voiceProvider = 'groq';
-            chrome.storage.local.set({ voiceProvider }).catch(() => {});
-          } else if (!msg.voice?.groq_connected && voiceProvider === 'groq') {
-            voiceProvider = 'auto';
-            chrome.storage.local.set({ voiceProvider }).catch(() => {});
-          }
-          $('#input-groq-key').value = '';
-          setGroqFeedback(msg.voice?.groq_connected ? 'Подключён и выбран для голосового ввода (RU/EN).' : '', msg.voice?.groq_connected ? 'ok' : '');
-        }
-        updateGigaamUi();
-        updateGroqUi();
-        if (currentView === 'settings' && settingsTab === 'voice') renderVoiceOptions();
-        syncControls();
-        return;
-      }
-      if (msg.type === 'transcript') {
-        const autoSendAfterVoice = voiceAutoSubmit;
-        voiceAutoSubmit = false;
-        if (msg.text) {
-          const prefix = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
-          inputEl.value = prefix + msg.text;
-          resizeInput();
-        }
-        syncControls();
-        if (autoSendAfterVoice && inputEl.value.trim()) {
-          submit();
-        } else if (msg.text) {
-          inputEl.focus();
-        }
-        return;
-      }
       if (msg.type === 'signedOut') {
         applyProvidersPayload(msg);
         if (!providersState[activeProvider]?.connected) {
@@ -2459,75 +2385,8 @@ function hidePanel() {
   try { source?.postMessage({ type: 'hide' }); } catch {}
 }
 
-// Voice Input: auto (GigaAM-v4 -> Groq -> Gemini -> Windows Win+H)
-function resolveVoiceProvider() {
-  if (voiceProvider === 'windows') return 'windows';
-  if (voiceProvider === 'gigaam' && voiceState.gigaam_installed) return 'gigaam';
-  if (voiceProvider === 'groq' && voiceState.groq_connected) return 'groq';
-  if (voiceProvider === 'gemini' && providersState.gemini?.connected) return 'gemini';
-  if (voiceState.gigaam_installed) return 'gigaam';
-  if (voiceState.groq_connected) return 'groq';
-  if (providersState.gemini?.connected) return 'gemini';
-  return 'windows';
-}
-
-function encodeWav16k(float32Samples) {
-  const sampleRate = 16000;
-  const numSamples = float32Samples.length;
-  const buffer = new ArrayBuffer(44 + numSamples * 2);
-  const view = new DataView(buffer);
-  const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + numSamples * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, numSamples * 2, true);
-  let offset = 44;
-  for (let i = 0; i < numSamples; i++, offset += 2) {
-    const s = Math.max(-1, Math.min(1, float32Samples[i]));
-    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-  }
-  return new Blob([buffer], { type: 'audio/wav' });
-}
-
-async function blobToWav16kBase64(blob) {
-  const arrayBuf = await blob.arrayBuffer();
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  const ctx = new AudioCtx();
-  try {
-    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
-    const targetLen = Math.max(1, Math.ceil(decoded.duration * 16000));
-    const offCtx = new OfflineAudioContext(1, targetLen, 16000);
-    const src = offCtx.createBufferSource();
-    src.buffer = decoded;
-    src.connect(offCtx.destination);
-    src.start(0);
-    const rendered = await offCtx.startRendering();
-    const wavBlob = encodeWav16k(rendered.getChannelData(0));
-    return await new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onloadend = () => {
-        const dataUrl = String(r.result || '');
-        resolve(dataUrl.includes(',') ? dataUrl.split(',')[1] : '');
-      };
-      r.onerror = () => reject(new Error('wav'));
-      r.readAsDataURL(wavBlob);
-    });
-  } finally {
-    ctx.close().catch(() => {});
-  }
-}
-
-function stopWinDictateVisual() {
-  if (winDictateTimer) { clearTimeout(winDictateTimer); winDictateTimer = 0; }
+// Built-in offline real-time streaming Telegram TinyASR (WebAssembly)
+function resetVoiceButtonVisual() {
   voiceBtn.classList.remove('recording', 'preparing');
   voiceBtn.setAttribute('aria-pressed', 'false');
   voiceBtn.replaceChildren(searchIcon('mic', 17));
@@ -2536,259 +2395,312 @@ function stopWinDictateVisual() {
 function teardownPcmCapture() {
   try { pcmSource?.disconnect(); } catch {}
   try { pcmNode?.disconnect(); } catch {}
+  try { pcmFallbackProc?.disconnect(); } catch {}
   try { pcmGain?.disconnect(); } catch {}
   const ctx = pcmCtx;
   pcmSource = null;
   pcmNode = null;
+  pcmFallbackProc = null;
   pcmGain = null;
   pcmCtx = null;
   if (ctx) ctx.close().catch(() => {});
+  if (mediaStream) {
+    mediaStream.getTracks().forEach(t => t.stop());
+    mediaStream = null;
+  }
 }
 
-async function resampleAndPadWav16k(chunks, srcSampleRate) {
-  let totalLen = 0;
-  for (const c of chunks) totalLen += c.length;
-  if (!totalLen) return '';
-  const merged = new Float32Array(totalLen);
-  let off = 0;
-  for (const c of chunks) { merged.set(c, off); off += c.length; }
-  const sr = Number(srcSampleRate) > 0 ? Number(srcSampleRate) : 16000;
-  const targetLen = Math.max(1, Math.round((merged.length / sr) * 16000));
-  const resampled = new Float32Array(targetLen);
-  if (sr === 16000 || targetLen === merged.length) {
-    resampled.set(merged.subarray(0, targetLen));
-  } else {
-    const ratio = (merged.length - 1) / Math.max(1, targetLen - 1);
-    for (let i = 0; i < targetLen; i++) {
-      const idx = i * ratio;
-      const lo = Math.floor(idx);
-      const hi = Math.min(merged.length - 1, lo + 1);
-      const frac = idx - lo;
-      resampled[i] = merged[lo] + (merged[hi] - merged[lo]) * frac;
+function ensureAsrWorker() {
+  if (asrReady && asrWorker) return Promise.resolve();
+  if (asrInitPromise) return asrInitPromise;
+  asrInitPromise = new Promise((resolve, reject) => {
+    const settle = (ok, err) => {
+      const list = asrInitWaiters;
+      asrInitWaiters = [];
+      for (const w of list) ok ? w.resolve() : w.reject(err);
+    };
+    asrInitWaiters.push({ resolve, reject });
+    try {
+      const w = new Worker(chrome.runtime.getURL('src/ui/asr-worker.js'));
+      asrWorker = w;
+      w.onmessage = ev => {
+        const m = ev.data || {};
+        if (m.type === 'ready') {
+          asrReady = true;
+          settle(true);
+          return;
+        }
+        if (m.type === 'live') {
+          if (!asrLiveActive && !recording) return;
+          if (typeof m.text === 'string' && m.text) {
+            inputEl.value = voiceBasePrefix + m.text;
+            resizeInput();
+            syncControls();
+          }
+          return;
+        }
+        if (m.type === 'final') {
+          const shouldSend = voiceAutoSubmit;
+          voiceAutoSubmit = false;
+          asrLiveActive = false;
+          voiceFinalizing = false;
+          resetVoiceButtonVisual();
+          if (typeof m.text === 'string' && m.text) {
+            inputEl.value = voiceBasePrefix + m.text;
+            resizeInput();
+          }
+          syncControls();
+          if (shouldSend && inputEl.value.trim()) {
+            submit();
+          } else if (inputEl.value.trim()) {
+            inputEl.focus();
+          }
+          return;
+        }
+        if (m.type === 'error') {
+          const errMsg = m.text || 'TinyASR error';
+          if (!asrReady) {
+            asrInitPromise = null;
+            try { w.terminate(); } catch {}
+            asrWorker = null;
+            settle(false, new Error(errMsg));
+            return;
+          }
+          asrLiveActive = false;
+          recording = false;
+          voiceFinalizing = false;
+          voiceAutoSubmit = false;
+          teardownPcmCapture();
+          resetVoiceButtonVisual();
+          syncControls();
+          notice('Ошибка голосового ввода', errMsg);
+        }
+      };
+      w.onerror = () => {
+        asrInitPromise = null;
+        asrReady = false;
+        try { w.terminate(); } catch {}
+        asrWorker = null;
+        settle(false, new Error('worker failed'));
+      };
+      w.postMessage({ type: 'init', assetBase: chrome.runtime.getURL('assets/asr/') });
+    } catch (err) {
+      asrInitPromise = null;
+      settle(false, err);
+    }
+  });
+  return asrInitPromise;
+}
+
+async function openAsrMic(raw, onFrame) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: raw
+      ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
+      : true,
+  });
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = new AudioCtx();
+  const src = ctx.createMediaStreamSource(stream);
+  let node = null;
+  let fallbackProc = null;
+  let gain = null;
+  if (ctx.audioWorklet && typeof AudioWorkletNode === 'function') {
+    try {
+      await ctx.audioWorklet.addModule(chrome.runtime.getURL('src/ui/asr-worklet.js'));
+      node = new AudioWorkletNode(ctx, 'glint-pcm16k');
+      node.port.onmessage = ev => {
+        if (ev.data && ev.data.length) onFrame(ev.data);
+      };
+      src.connect(node);
+    } catch {
+      node = null;
     }
   }
-  const pad = 2560; // 160 ms silence padding at 16 kHz so RNN-T keeps first/last words
-  const padded = new Float32Array(pad + resampled.length + pad);
-  padded.set(resampled, pad);
-  const wavBlob = encodeWav16k(padded);
-  return await new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onloadend = () => {
-      const dataUrl = String(r.result || '');
-      resolve(dataUrl.includes(',') ? dataUrl.split(',')[1] : '');
+  if (!node) {
+    // Fallback linear downsampler via ScriptProcessorNode
+    const ratio = (ctx.sampleRate || 48000) / 16000;
+    let phase = 0;
+    let acc = [];
+    fallbackProc = ctx.createScriptProcessor(2048, 1, 1);
+    gain = ctx.createGain();
+    gain.gain.value = 0;
+    fallbackProc.onaudioprocess = e => {
+      const ch = e.inputBuffer.getChannelData(0);
+      if (!ch || !ch.length) return;
+      const n = ch.length;
+      let t = phase;
+      while (t < n - 1) {
+        const k = Math.floor(t);
+        const f = t - k;
+        acc.push(ch[k] + (ch[k + 1] - ch[k]) * f);
+        t += ratio;
+      }
+      phase = t - n;
+      if (acc.length >= 640) {
+        const frame = Float32Array.from(acc);
+        acc = [];
+        onFrame(frame);
+      }
     };
-    r.onerror = () => reject(new Error('wav'));
-    r.readAsDataURL(wavBlob);
-  });
+    src.connect(fallbackProc);
+    fallbackProc.connect(gain);
+    gain.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') await ctx.resume();
+  return { stream, ctx, src, node, fallbackProc, gain };
 }
 
 function finalizeVoiceStop() {
   if (stopTailTimer) { clearTimeout(stopTailTimer); stopTailTimer = 0; }
   recording = false;
   voicePreparing = false;
-  stopWinDictateVisual();
-  inputEl.hidden = false;
-  composerWave.hidden = true;
-  if (pcmNode) {
-    const chunks = pcmChunks;
-    const sr = pcmSampleRate;
-    pcmChunks = [];
-    teardownPcmCapture();
-    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
-    if (chunks.length) {
-      resampleAndPadWav16k(chunks, sr)
-        .then(b64 => {
-          if (b64) run('transcribe', { provider: 'gigaam', audio_b64: b64, mime: 'audio/wav' });
-          else { voiceAutoSubmit = false; syncControls(); }
-        })
-        .catch(() => fail('voice_unavailable'));
-    } else {
-      voiceAutoSubmit = false;
-      syncControls();
-    }
-    return;
-  }
-  try { recognition?.stop(); } catch {}
-  const recorderActive = !!(mediaRecorder && mediaRecorder.state !== 'inactive');
-  try { if (recorderActive) mediaRecorder.stop(); } catch {}
-  if (mediaStream && !recorderActive) {
-    mediaStream.getTracks().forEach(t => t.stop());
-    mediaStream = null;
+  teardownPcmCapture();
+  if (asrWorker && asrLiveActive) {
+    voiceFinalizing = true;
+    voiceBtn.classList.remove('recording');
+    voiceBtn.classList.add('preparing');
+    syncControls();
+    asrWorker.postMessage({ type: 'stop' });
+  } else {
+    voiceFinalizing = false;
     voiceAutoSubmit = false;
+    resetVoiceButtonVisual();
+    syncControls();
   }
-  syncControls();
 }
 
-function stopVoice(forceStopTracks = false) {
+function stopVoice(forceAbort = false) {
   if (stopTailTimer) { clearTimeout(stopTailTimer); stopTailTimer = 0; }
   voicePreparing = false;
-  if (forceStopTracks) {
+  if (forceAbort) {
     recording = false;
+    asrLiveActive = false;
+    voiceFinalizing = false;
     voiceAutoSubmit = false;
-    stopWinDictateVisual();
-    inputEl.hidden = false;
-    composerWave.hidden = true;
-    pcmChunks = [];
     teardownPcmCapture();
-    try { recognition?.stop(); } catch {}
-    if (mediaRecorder) {
-      mediaRecorder.onstop = null;
-      try { if (mediaRecorder.state !== 'inactive') mediaRecorder.stop(); } catch {}
-      mediaRecorder = null;
-    }
-    audioChunks = [];
-    if (mediaStream) {
-      mediaStream.getTracks().forEach(t => t.stop());
-      mediaStream = null;
-    }
+    if (asrWorker) asrWorker.postMessage({ type: 'abort' });
+    resetVoiceButtonVisual();
     syncControls();
     return;
   }
-  if (!recording && !pcmNode && !(mediaRecorder && mediaRecorder.state !== 'inactive')) {
+  if (!recording) {
     voiceAutoSubmit = false;
-    stopWinDictateVisual();
+    resetVoiceButtonVisual();
     syncControls();
     return;
   }
   voiceBtn.classList.remove('recording');
   voiceBtn.classList.add('preparing');
-  stopTailTimer = setTimeout(finalizeVoiceStop, 180);
+  stopTailTimer = setTimeout(finalizeVoiceStop, 140);
 }
 
-function startWindowsDictation() {
-  if (busy) return;
-  if (currentView !== 'chat') setView('chat');
-  inputEl.focus({ preventScroll: true });
-  try {
-    const end = inputEl.value.length;
-    inputEl.setSelectionRange(end, end);
-  } catch {}
-  if (winDictateTimer) clearTimeout(winDictateTimer);
-  voiceBtn.classList.add('recording');
-  voiceBtn.setAttribute('aria-pressed', 'true');
-  voiceBtn.replaceChildren(searchIcon('waveform', 17));
-  winDictateTimer = setTimeout(stopWinDictateVisual, 900);
-  setTimeout(() => run('win_dictate'), 30);
-}
-
-async function startVoiceViaProvider(provider) {
-  if (voicePreparing || recording || busy) return;
-  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-    return startWindowsDictation();
+async function startLiveVoice() {
+  if (voicePreparing || recording || voiceFinalizing || busy) return;
+  if (!navigator.mediaDevices?.getUserMedia || !(window.AudioContext || window.webkitAudioContext)) {
+    notice('Микрофон недоступен', 'Браузер не предоставляет доступ к аудиовходу.');
+    return;
   }
   voicePreparing = true;
   voiceAutoSubmit = false;
   voiceBtn.classList.add('preparing');
-  let stream = null;
+  voiceBasePrefix = inputEl.value ? inputEl.value.trimEnd() + ' ' : '';
+
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
+    await ensureAsrWorker();
+  } catch {
+    voicePreparing = false;
+    resetVoiceButtonVisual();
+    fail('voice_unavailable');
+    return;
+  }
+  if (!voicePreparing) {
+    resetVoiceButtonVisual();
+    return;
+  }
+
+  let peak = 0;
+  let heard = 0;
+  let rawMode = true;
+  const onFrame = frame => {
+    if (!recording || !asrWorker) return;
+    for (let i = 0; i < frame.length; i++) {
+      const a = Math.abs(frame[i]);
+      if (a > peak) peak = a;
+    }
+    heard += frame.length;
+    if (heard >= 2 * 16000 && peak < 0.001 && rawMode && recording) {
+      rawMode = false;
+      heard = 0;
+      teardownPcmCapture();
+      openAsrMic(false, onFrame).then(m => {
+        if (!recording) {
+          m.stream.getTracks().forEach(t => t.stop());
+          m.ctx.close().catch(() => {});
+          return;
+        }
+        mediaStream = m.stream; pcmCtx = m.ctx; pcmSource = m.src;
+        pcmNode = m.node; pcmFallbackProc = m.fallbackProc; pcmGain = m.gain;
+      }).catch(() => {});
+    }
+    asrWorker.postMessage({ type: 'audio', x: frame }, [frame.buffer]);
+  };
+
+  let mic = null;
+  try {
+    mic = await openAsrMic(true, onFrame);
   } catch {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mic = await openAsrMic(false, onFrame);
     } catch {
       voicePreparing = false;
-      voiceBtn.classList.remove('preparing');
-      notice('Нет доступа к микрофону', 'Разреши микрофон в браузере или используй диктовку Windows (Win+H).', [
-        ['Win+H', startWindowsDictation, 'mic', true],
-      ]);
+      resetVoiceButtonVisual();
+      notice('Нет доступа к микрофону', 'Разреши микрофон для GLINT в настройках браузера.');
       return;
     }
   }
   if (!voicePreparing) {
-    stream.getTracks().forEach(t => t.stop());
-    voiceBtn.classList.remove('preparing');
+    mic.stream.getTracks().forEach(t => t.stop());
+    mic.ctx.close().catch(() => {});
+    resetVoiceButtonVisual();
     return;
   }
-  mediaStream = stream;
+
+  mediaStream = mic.stream;
+  pcmCtx = mic.ctx;
+  pcmSource = mic.src;
+  pcmNode = mic.node;
+  pcmFallbackProc = mic.fallbackProc;
+  pcmGain = mic.gain;
+
+  const target = resolveAsrStartTarget();
+  asrWorker.postMessage({ type: 'start', ...target });
   voicePreparing = false;
-  voiceBtn.classList.remove('preparing');
-
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (provider === 'gigaam' && AudioCtx) {
-    try {
-      pcmChunks = [];
-      pcmCtx = new AudioCtx();
-      pcmSampleRate = pcmCtx.sampleRate || 48000;
-      pcmSource = pcmCtx.createMediaStreamSource(mediaStream);
-      pcmNode = pcmCtx.createScriptProcessor(4096, 1, 1);
-      pcmGain = pcmCtx.createGain();
-      pcmGain.gain.value = 0;
-      pcmNode.onaudioprocess = e => {
-        if (!recording) return;
-        const ch = e.inputBuffer.getChannelData(0);
-        if (ch && ch.length) pcmChunks.push(new Float32Array(ch));
-      };
-      pcmSource.connect(pcmNode);
-      pcmNode.connect(pcmGain);
-      pcmGain.connect(pcmCtx.destination);
-      if (pcmCtx.state === 'suspended') pcmCtx.resume().catch(() => {});
-      recording = true;
-      voiceBtn.classList.add('recording');
-      voiceBtn.setAttribute('aria-pressed', 'true');
-      voiceBtn.replaceChildren(searchIcon('waveform', 17));
-      syncControls();
-      return;
-    } catch {
-      teardownPcmCapture();
-    }
-  }
-
-  audioChunks = [];
-  const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-  mediaRecorder = new MediaRecorder(mediaStream, { mimeType: mime });
-  mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
-  mediaRecorder.onstop = async () => {
-    const blob = new Blob(audioChunks, { type: mime });
-    audioChunks = [];
-    if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
-    if (!blob.size) return;
-    if (provider === 'gigaam') {
-      try {
-        const b64 = await blobToWav16kBase64(blob);
-        if (b64) run('transcribe', { provider: 'gigaam', audio_b64: b64, mime: 'audio/wav' });
-      } catch {
-        fail('voice_unavailable');
-      }
-      return;
-    }
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const dataUrl = String(reader.result || '');
-      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-      if (!b64) return;
-      run('transcribe', { provider, audio_b64: b64, mime: mime.split(';')[0] });
-    };
-    reader.readAsDataURL(blob);
-  };
   recording = true;
+  asrLiveActive = true;
+  voiceBtn.classList.remove('preparing');
   voiceBtn.classList.add('recording');
   voiceBtn.setAttribute('aria-pressed', 'true');
   voiceBtn.replaceChildren(searchIcon('waveform', 17));
   syncControls();
-  mediaRecorder.start();
 }
 
 function toggleVoice() {
-  if (stopTailTimer) return;
+  if (stopTailTimer || voiceFinalizing) return;
   if (voicePreparing) return stopVoice(true);
   if (recording) {
     voiceAutoSubmit = false;
-    return stopVoice();
+    return stopVoice(false);
   }
   if (busy) return;
-  const vp = resolveVoiceProvider();
-  if (vp === 'windows') startWindowsDictation();
-  else startVoiceViaProvider(vp);
+  startLiveVoice();
 }
 
 async function loadPrefs() {
   try {
     const p = await chrome.storage.local.get([
       'activeProvider', 'modelsByProvider', 'effortByModel', 'themeMode', 'displayMode',
-      'autoSend', 'attachByDefault', 'voiceProvider', 'recentChats', 'model',
-      'hiddenModels', 'providersCache', 'voiceCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast', 'agentAuto', 'perTabChat', 'tabSessions',
+      'autoSend', 'attachByDefault', 'asrLang', 'recentChats', 'model',
+      'hiddenModels', 'providersCache', 'activeSession', 'agentMode', 'agentHighlight', 'agentFast', 'agentAuto', 'perTabChat', 'tabSessions',
     ]);
     if (typeof p.agentMode === 'boolean') agentMode = p.agentMode;
     if (typeof p.agentHighlight === 'boolean') agentHighlight = p.agentHighlight;
@@ -2797,14 +2709,7 @@ async function loadPrefs() {
     if (typeof p.perTabChat === 'boolean') perTabChat = p.perTabChat;
     if (p.tabSessions && typeof p.tabSessions === 'object') tabSessions = { ...p.tabSessions };
     if (p.displayMode && ['sidepanel', 'overlay', 'window'].includes(p.displayMode)) displayMode = p.displayMode;
-    if (p.voiceCache && typeof p.voiceCache === 'object') {
-      voiceState = {
-        groq_connected: !!p.voiceCache.groq_connected,
-        groq_hint: p.voiceCache.groq_hint || '',
-        gigaam_installed: !!p.voiceCache.gigaam_installed,
-        gigaam_model: p.voiceCache.gigaam_model || '',
-      };
-    }
+    if (typeof p.asrLang === 'string' && p.asrLang) asrLang = p.asrLang;
     if (p.providersCache && typeof p.providersCache === 'object') {
       for (const id of PROVIDERS) {
         if (p.providersCache[id] && typeof p.providersCache[id] === 'object') {
@@ -2827,8 +2732,6 @@ async function loadPrefs() {
     if (p.themeMode && ['auto', 'dark', 'light'].includes(p.themeMode)) themeMode = p.themeMode;
     if (typeof p.autoSend === 'boolean') autoSend = p.autoSend;
     if (typeof p.attachByDefault === 'boolean') attachByDefault = p.attachByDefault;
-    if (['auto', 'gigaam', 'windows', 'gemini', 'groq'].includes(p.voiceProvider)) voiceProvider = p.voiceProvider;
-    else voiceProvider = 'auto';
     if (Array.isArray(p.recentChats)) recentChats = p.recentChats;
     if (Array.isArray(p.hiddenModels)) hiddenModels = new Set(p.hiddenModels.filter(x => typeof x === 'string'));
     if (panelMode !== 'search') {
@@ -2856,8 +2759,8 @@ async function loadPrefs() {
   applyTheme();
   applyWidthMenu();
   updateProviderUi();
-  updateGigaamUi();
-  updateGroqUi();
+  refreshAsrPacks();
+  setTimeout(() => { if (!unloading) ensureAsrWorker().catch(() => {}); }, 1500);
   updateAgentUi();
   updateRestorePrevBtn();
 }
@@ -2956,6 +2859,9 @@ async function connectToHost() {
         syncControls();
         inputEl.focus({ preventScroll: true });
       }
+    } else if (msg.type === 'asrDownloadProgress' && msg.file === asrDownloadingFile) {
+      const mb = msg.totalMb > 0 ? ` ${msg.receivedMb} / ${msg.totalMb} МБ` : '';
+      setAsrProgress(true, msg.pct ?? 0, `Скачиваю…${mb}`);
     } else if (msg.type === 'closeSelf') {
       window.close();
     } else if (msg.type === 'tabsList') {
@@ -3004,6 +2910,10 @@ async function connectToHost() {
   // Direct tab tracking inside extension page — works even after MV3 Service Worker sleeps!
   chrome.runtime.onMessage.addListener(msg => {
     if (msg?.type === 'glint-close-sidepanel' && hostKind === 'sidepanel') window.close();
+    else if (msg?.type === 'asrDownloadProgress' && msg.file === asrDownloadingFile) {
+      const mb = msg.totalMb > 0 ? ` ${msg.receivedMb} / ${msg.totalMb} МБ` : '';
+      setAsrProgress(true, msg.pct ?? 0, `Скачиваю…${mb}`);
+    }
   });
   chrome.tabs?.onActivated?.addListener(({ tabId }) => {
     fetchContextViaWorker(tabId);
@@ -3234,18 +3144,10 @@ $('#btn-gigachat-connect').addEventListener('click', () => {
 });
 $('#btn-gigachat-logout').addEventListener('click', () => run('logout', { provider: 'gigachat', connection: providersState.gigachat?.connection }));
 
-$('#btn-gigaam-install').addEventListener('click', () => runGigaamTask('install_gigaam'));
-$('#btn-gigaam-remove').addEventListener('click', () => runGigaamTask('remove_gigaam'));
-$('#btn-groq-connect').addEventListener('click', () => {
-  const k = $('#input-groq-key').value.trim();
-  if (!k) { setGroqFeedback('Вставь ключ Groq (gsk_…).', 'error'); return; }
-  const btn = $('#btn-groq-connect');
-  btn.disabled = true;
-  btn.textContent = 'Проверяю…';
-  setGroqFeedback('Проверяю ключ на api.groq.com…');
-  run('voice_config', { action: 'connect_groq', api_key: k });
+$('#asrLangSelect').addEventListener('change', e => {
+  asrLang = String(e.target.value || 'auto');
+  chrome.storage.local.set({ asrLang }).catch(() => {});
 });
-$('#btn-groq-disconnect').addEventListener('click', () => run('voice_config', { action: 'disconnect_groq' }));
 
 $('#pref-autosend').addEventListener('change', e => { autoSend = !!e.target.checked; chrome.storage.local.set({ autoSend }).catch(() => {}); });
 $('#pref-context').addEventListener('change', e => { attachByDefault = !!e.target.checked; attached = attachByDefault; chrome.storage.local.set({ attachByDefault }).catch(() => {}); updateAttachUi(); });
@@ -3323,7 +3225,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-window.addEventListener('pagehide', () => { unloading = true; stopVoice(true); disconnect(); try { voiceInstallWire?.disconnect(); } catch {} });
+window.addEventListener('pagehide', () => { unloading = true; stopVoice(true); disconnect(); try { asrWorker?.terminate(); } catch {} });
 applyTheme();
 applyWidthMenu();
 connectToHost().catch(() => setStatus(true, 'Обнови страницу и открой панель заново.'));

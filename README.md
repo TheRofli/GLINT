@@ -22,7 +22,7 @@
 
 | Версия | Где работает | Режимы панели | Лицензия |
 | --- | --- | --- | --- |
-| `v1.1.0` | Яндекс Браузер, Windows 10/11 (x64) | Боковая панель, Оверлей, Окно | [MIT](LICENSE) |
+| `v1.1.0` | Яндекс Браузер, Windows 10/11 (x64) | Боковая панель, Оверлей, Окно | [GPL-3.0](LICENSE) |
 
 ## Провайдеры и голос
 
@@ -32,8 +32,7 @@
 | **Claude** | API-ключ Anthropic (`sk-ant-...`) | Живой `/v1/models`, `/v1/messages`, `effort`, `thinking`, PDF и фото |
 | **Gemini** | API-ключ Google AI Studio (`AIza...`) | Живой `/v1beta/models`, SSE, `thinking`, фото, PDF и аудио |
 | **GigaChat** | Authorization Key или `client_id:client_secret` | `PERS` / `B2B` / `CORP`, авто-OAuth, опциональный обход НУЦ |
-| **Groq Whisper** | API-ключ Groq (`gsk_...`) | `whisper-large-v3-turbo`, сам понимает русский и английский при любой раскладке |
-| **Диктовка Windows** | Встроенная `Win+H` | Работает без ключей, язык берётся из текущей раскладки ПК |
+| **Telegram TinyASR** | Встроен (офлайн WASM) | Живой стрим прямо в поле ввода (`en-ru-uk` 32 МБ встроен), доп. языки по кнопке в настройках |
 
 ## Что умеет
 
@@ -120,8 +119,9 @@ $extensionId = Read-Host 'ID расширения'
 
 ## Безопасность
 
-- Все ключи и OAuth-токены (включая Groq Whisper) лежат в **Windows DPAPI** (`%LOCALAPPDATA%\SearchGPTPanel\account.bin`).
-- В панели действует строгий CSP: `default-src 'self'; script-src 'self'; img-src 'self' data:; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'`. UI не делает прямых запросов в сеть.
+- Все ключи и OAuth-токены лежат в **Windows DPAPI** (`%LOCALAPPDATA%\SearchGPTPanel\account.bin`).
+- В панели действует строгий CSP: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; object-src 'none'; connect-src 'self'; base-uri 'none'; form-action 'none'`. UI не обращается во внешнюю сеть.
+- Голосовой ввод работает локально в браузере через WebAssembly (`Telegram TinyASR`): аудио не покидает устройство. Дополнительные языковые пакеты качаются по запросу и хранятся в `IndexedDB`.
 - Фото в карточках товаров скачиваются нативным хостом по HTTPS с проверкой сигнатуры файла (`JPEG`, `PNG`, `WebP`, `GIF`, `AVIF`), лимитом 180 КБ и передаются как `data:` URI.
 - Без `innerHTML`, без CDN и без телеметрии. При разборе `.xlsx` и `.docx` включена защита от zip-бомб.
 - Разрешения `<all_urls>`, `tabs` и `scripting` нужны, чтобы панель не закрывалась при смене вкладок, умела читать выбранные страницы и снимала скриншот активной вкладки.
@@ -131,10 +131,12 @@ $extensionId = Read-Host 'ID расширения'
 ```powershell
 python -m py_compile native/bridge.py tests/test_bridge.py
 python -m unittest discover -s tests -v
-node --check src/ui/ui.js; node --check src/ui/markdown.js; node --check src/ui/panel.js; node --check src/content/search.js; node --check src/background/worker.js
+node --check src/ui/ui.js; node --check src/ui/markdown.js; node --check src/ui/panel.js; node --check src/ui/asr-worker.js; node --check src/ui/asr-worklet.js; node --check src/content/search.js; node --check src/background/worker.js
+node tests/test_tinyasr_wasm.mjs
+node tests/test_dom_agent.mjs
 node tests/test_markdown.mjs
 ```
 
 ## Лицензия
 
-Распространяется под лицензией [MIT](LICENSE).
+Распространяется под лицензией [GPL-3.0](LICENSE) (в связи со встроенным движком и моделью `TinyASR`).

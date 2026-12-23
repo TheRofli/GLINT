@@ -365,70 +365,6 @@ class Agent50Tests(unittest.TestCase):
             bridge.handle({'op': 'agent_step', 'goal': 'hi'})
         mock_h.assert_called_once()
 
-    # --- 45–50: GigaAM-v4 RNN-T local voice STT backend ---
-    def test_45_gigaam_status_false_when_missing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(bridge, 'GIGAAM_DIR', Path(tmp) / 'nope'):
-                ok, model = bridge.gigaam_status({'voice': {}})
-        self.assertEqual((ok, model), (False, ''))
-
-    def test_46_gigaam_status_true_with_ready_marker(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            gdir.mkdir()
-            (gdir / 'ready.json').write_text(json.dumps({'model': 'gigaam-v4-e2e-rnnt'}), encoding='utf-8')
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir):
-                ok, model = bridge.gigaam_status({'voice': {}})
-        self.assertEqual((ok, model), (True, 'gigaam-v4-e2e-rnnt'))
-
-    def test_47_install_gigaam_writes_marker_and_preserves_groq(self):
-        emitted = []
-        fake_vault = make_vault(voice={'groq_api_key': 'gsk_123', 'groq_hint': 'gsk_••••123'})
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            fake_mod = mock.MagicMock()
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
-                 mock.patch.dict(sys.modules, {'onnx_asr': fake_mod}), \
-                 mock.patch.object(bridge, '_download_gigaam_v4_files') as mock_dl, \
-                 mock.patch.object(bridge, '_load_gigaam_model', return_value=(mock.MagicMock(), 'gigaam-v4-e2e-rnnt')), \
-                 mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
-                 mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-                 mock.patch.object(bridge, 'save_vault') as mock_save, \
-                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-                bridge.handle_voice_config({'action': 'install_gigaam'})
-            mock_dl.assert_called_once()
-            mock_save.assert_called_once()
-            self.assertEqual(fake_vault['voice']['groq_api_key'], 'gsk_123')
-            self.assertEqual(fake_vault['voice']['gigaam_model'], 'gigaam-v4-e2e-rnnt')
-            self.assertTrue((gdir / 'ready.json').exists())
-            self.assertTrue(any(k == 'progress' and kw.get('pct') == 100 for k, kw in emitted))
-            self.assertEqual(emitted[-1][0], 'voice_ready')
-            self.assertTrue(emitted[-1][1]['voice']['gigaam_installed'])
-
-    def test_47b_install_gigaam_missing_onnx_uses_piped_popen(self):
-        emitted = []
-        fake_vault = make_vault(voice={})
-        fake_proc = mock.MagicMock()
-        fake_proc.stdout = ['Collecting onnx-asr\n', 'Downloading onnxruntime\n', 'Installing collected packages: onnx-asr\n']
-        fake_proc.wait.return_value = 0
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
-                 mock.patch.dict(sys.modules, {'onnx_asr': None}), \
-                 mock.patch.object(bridge.subprocess, 'Popen', return_value=fake_proc) as mock_popen, \
-                 mock.patch.object(bridge, '_download_gigaam_v4_files') as mock_dl, \
-                 mock.patch.object(bridge, '_load_gigaam_model', return_value=(mock.MagicMock(), 'gigaam-v4-e2e-rnnt')), \
-                 mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
-                 mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-                 mock.patch.object(bridge, 'save_vault'), \
-                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-                bridge.handle_voice_config({'action': 'install_gigaam'})
-        mock_dl.assert_called_once()
-        self.assertEqual(mock_popen.call_args.kwargs['stdin'], bridge.subprocess.DEVNULL)
-        self.assertEqual(mock_popen.call_args.kwargs['stdout'], bridge.subprocess.PIPE)
-        self.assertTrue(any(k == 'progress' and 6 <= kw.get('pct', 0) <= 34 for k, kw in emitted))
-        self.assertTrue(any(k == 'progress' and kw.get('pct') == 100 for k, kw in emitted))
-
     def test_47c_emit_writes_to_proto_out_when_set(self):
         import io
         buf = io.BytesIO()
@@ -438,26 +374,6 @@ class Agent50Tests(unittest.TestCase):
         length = int.from_bytes(raw[:4], 'little')
         payload = json.loads(raw[4:4 + length].decode('utf-8'))
         self.assertEqual(payload, {'type': 'progress', 'pct': 42, 'text': 'ok'})
-
-    def test_47d_download_gigaam_streams_files_with_progress(self):
-        emitted = []
-        def fake_get(url, **_kw):
-            r = mock.MagicMock(status_code=200)
-            r.iter_content.return_value = [b'x' * 1024]
-            r.__enter__.return_value = r
-            return r
-        fake_sess = mock.MagicMock()
-        fake_sess.get.side_effect = fake_get
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
-                 mock.patch.object(bridge, 'GIGAAM_V4_FILES', (('config.json', 1024), ('vocab.txt', 1024))), \
-                 mock.patch.object(bridge.requests, 'Session', return_value=fake_sess), \
-                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-                bridge._download_gigaam_v4_files()
-            self.assertEqual((gdir / 'config.json').stat().st_size, 1024)
-            self.assertEqual((gdir / 'vocab.txt').stat().st_size, 1024)
-        self.assertTrue(any(k == 'progress' and 'МБ/с' in kw.get('text', '') for k, kw in emitted))
 
     def test_47e_video_transcript_json3_and_xml(self):
         j3 = {'events': [
@@ -523,63 +439,6 @@ class Agent50Tests(unittest.TestCase):
         self.assertEqual(calls[1][0], 'gpt-6.2-sol')
         self.assertIn('ПОДСКАЗКА:', calls[1][2])
         self.assertEqual(emitted[0][1]['plan']['action'], 'click')
-
-    def test_48_remove_gigaam_deletes_dir_and_keeps_groq(self):
-        emitted = []
-        fake_vault = make_vault(voice={'groq_api_key': 'gsk_123', 'gigaam_model': 'gigaam-v4-e2e-rnnt'})
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            gdir.mkdir()
-            (gdir / 'ready.json').write_text('{"model":"gigaam-v4-e2e-rnnt"}', encoding='utf-8')
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
-                 mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
-                 mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-                 mock.patch.object(bridge, 'save_vault'), \
-                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-                bridge.handle_voice_config({'action': 'remove_gigaam'})
-            self.assertFalse(gdir.exists())
-            self.assertEqual(fake_vault['voice']['groq_api_key'], 'gsk_123')
-            self.assertNotIn('gigaam_model', fake_vault['voice'])
-            self.assertFalse(emitted[-1][1]['voice']['gigaam_installed'])
-
-    def test_49_transcribe_gigaam_emits_transcript(self):
-        emitted = []
-        fake_model = mock.MagicMock()
-        fake_model.recognize.return_value = 'Привет, найди SSD на 2 ТБ.'
-        fake_vault = make_vault(voice={'gigaam_model': 'gigaam-v4-e2e-rnnt'})
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            gdir.mkdir()
-            (gdir / 'ready.json').write_text('{"model":"gigaam-v4-e2e-rnnt"}', encoding='utf-8')
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
-                 mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
-                 mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-                 mock.patch.object(bridge, '_load_gigaam_model', return_value=(fake_model, 'gigaam-v4-e2e-rnnt')), \
-                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-                bridge.handle_transcribe({
-                    'provider': 'gigaam',
-                    'audio_b64': base64.b64encode(b'RIFF0000WAVEfmt ').decode(),
-                    'mime': 'audio/wav',
-                })
-        self.assertEqual(emitted, [('transcript', {'text': 'Привет, найди SSD на 2 ТБ.', 'provider': 'gigaam'})])
-
-    def test_50_disconnect_groq_preserves_gigaam(self):
-        emitted = []
-        fake_vault = make_vault(voice={'groq_api_key': 'gsk_123', 'groq_hint': 'gsk_••••123', 'gigaam_model': 'gigaam-v4-e2e-rnnt'})
-        with tempfile.TemporaryDirectory() as tmp:
-            gdir = Path(tmp) / 'gigaam'
-            gdir.mkdir()
-            (gdir / 'ready.json').write_text('{"model":"gigaam-v4-e2e-rnnt"}', encoding='utf-8')
-            with mock.patch.object(bridge, 'GIGAAM_DIR', gdir), \
-                 mock.patch.object(bridge, 'locked', return_value=fake_lock()), \
-                 mock.patch.object(bridge, 'load_vault', return_value=fake_vault), \
-                 mock.patch.object(bridge, 'save_vault'), \
-                 mock.patch.object(bridge, 'emit', side_effect=lambda k, **kw: emitted.append((k, kw))):
-                bridge.handle_voice_config({'action': 'disconnect_groq'})
-        self.assertEqual(fake_vault['voice'].get('gigaam_model'), 'gigaam-v4-e2e-rnnt')
-        self.assertNotIn('groq_api_key', fake_vault['voice'])
-        self.assertTrue(emitted[0][1]['voice']['gigaam_installed'])
-        self.assertFalse(emitted[0][1]['voice']['groq_connected'])
 
     def test_51_youtube_video_helpers_and_srv3(self):
         self.assertEqual(bridge._extract_yt_video_id('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12'), 'dQw4w9WgXcQ')

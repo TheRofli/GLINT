@@ -834,7 +834,141 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     })().catch(() => reply({ ok: false }));
     return true;
   }
+  if (message?.type === 'glint-asr-list') {
+    idbListAsrPacks()
+      .then(packs => reply({ ok: true, packs }))
+      .catch(() => reply({ ok: false, packs: [] }));
+    return true;
+  }
+  if (message?.type === 'glint-asr-download') {
+    const file = String(message.file || '').trim();
+    if (!ALLOWED_ASR_PACKS.has(file)) {
+      reply({ ok: false, error: 'Неизвестный языковой пакет.' });
+      return true;
+    }
+    (async () => {
+      const url = `https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/${file}.gz`;
+      const resp = await fetch(url);
+      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+      const total = Number(resp.headers.get('content-length')) || 0;
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let received = 0;
+      let lastBroadcast = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength) {
+          chunks.push(value);
+          received += value.byteLength;
+          const now = Date.now();
+          if (now - lastBroadcast >= 120 || received === total) {
+            lastBroadcast = now;
+            const pct = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 50;
+            const payload = {
+              type: 'asrDownloadProgress',
+              file,
+              pct,
+              receivedMb: +(received / (1024 * 1024)).toFixed(1),
+              totalMb: total > 0 ? +(total / (1024 * 1024)).toFixed(1) : 0,
+            };
+            for (const port of standalonePorts) {
+              try { port.postMessage(payload); } catch {}
+            }
+            chrome.runtime.sendMessage(payload).catch(() => {});
+          }
+        }
+      }
+      const merged = new Uint8Array(received);
+      let off = 0;
+      for (const ch of chunks) { merged.set(ch, off); off += ch.byteLength; }
+      if (merged.length < 2 || merged[0] !== 0x1f || merged[1] !== 0x8b) {
+        throw new Error('Повреждённый архив модели.');
+      }
+      await idbPutAsrPack(file, merged.buffer);
+      const packs = await idbListAsrPacks();
+      const donePayload = { type: 'asrDownloadProgress', file, pct: 100, receivedMb: +(received / (1024 * 1024)).toFixed(1), totalMb: +(received / (1024 * 1024)).toFixed(1) };
+      for (const port of standalonePorts) {
+        try { port.postMessage(donePayload); } catch {}
+      }
+      reply({ ok: true, file, packs });
+    })().catch(err => reply({ ok: false, error: err?.message || 'Ошибка загрузки модели.' }));
+    return true;
+  }
+  if (message?.type === 'glint-asr-remove') {
+    const file = String(message.file || '').trim();
+    if (!ALLOWED_ASR_PACKS.has(file)) {
+      reply({ ok: false, error: 'Нельзя удалить этот пакет.' });
+      return true;
+    }
+    idbDeleteAsrPack(file)
+      .then(() => idbListAsrPacks())
+      .then(packs => reply({ ok: true, packs }))
+      .catch(() => reply({ ok: false, error: 'Не удалось удалить пакет.' }));
+    return true;
+  }
 });
+
+const ASR_DB_NAME = 'glint-asr-db';
+const ASR_DB_STORE = 'packs';
+const ALLOWED_ASR_PACKS = new Set([
+  'zh.tzf',
+  'fr-de.tzf',
+  'en-es-it-pt.tzf',
+  'ja.tzf',
+  'ko.tzf',
+  'tr-az.tzf',
+  'pl-cs-sk.tzf',
+  'kk-ky.tzf',
+  'ar.tzf',
+  'nl-sv-no-da-is-af.tzf',
+  'bg-sr-hr-bs-sl-mk.tzf',
+  'hi-mr-ur.tzf',
+  'uz.tzf',
+  'be.tzf',
+]);
+
+function openAsrDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(ASR_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(ASR_DB_STORE)) db.createObjectStore(ASR_DB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('indexedDB open failed'));
+  });
+}
+
+async function idbListAsrPacks() {
+  const db = await openAsrDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(ASR_DB_STORE, 'readonly');
+    const req = tx.objectStore(ASR_DB_STORE).getAllKeys();
+    req.onsuccess = () => resolve((req.result || []).map(String));
+    req.onerror = () => reject(req.error || new Error('indexedDB keys failed'));
+  });
+}
+
+async function idbPutAsrPack(file, arrayBuf) {
+  const db = await openAsrDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(ASR_DB_STORE, 'readwrite');
+    tx.objectStore(ASR_DB_STORE).put(arrayBuf, file);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('indexedDB put failed'));
+  });
+}
+
+async function idbDeleteAsrPack(file) {
+  const db = await openAsrDb();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(ASR_DB_STORE, 'readwrite');
+    tx.objectStore(ASR_DB_STORE).delete(file);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('indexedDB delete failed'));
+  });
+}
 
 function waitForTabComplete(tabId, timeoutMs = 4000) {
   return new Promise(resolve => {

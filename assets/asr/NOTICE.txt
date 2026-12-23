@@ -1,0 +1,12 @@
+GLINT bundles the TinyASR WebAssembly runtime and default en-ru-uk model files
+for offline real-time speech recognition:
+
+- Engine (tinyasr-relaxed.wasm, tinyasr.wasm):
+  https://github.com/dkaraush/tinyasr
+  License: GNU General Public License v3.0 (GPL-3.0)
+
+- Model packs (en-ru-uk.tzf.gz, tinylid.bin.gz, silero_vad.onnx.gz):
+  https://huggingface.co/TelegramMessenger/TinyASR
+  License: GNU General Public License v3.0 (GPL-3.0)
+
+See the repository LICENSE file for the full GPL-3.0 text.
